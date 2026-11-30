@@ -343,30 +343,6 @@ struct AvHAIMoveTask
 };
 typedef std::vector<AvHAIMoveTask> AIMoveTaskList;
 
-// Contains the bot's current navigation info, such as current path
-struct AvHAINavStatus
-{
-	unsigned int CurrentPoly = 0; // Which nav mesh poly the bot is currently on
-
-	float LandedTime = 0.0f; // When the bot last landed after a fall/jump.
-	float AirTime = 0.0f; // How long the bot has been in the air
-	bool bHasAttemptedJump = false; // Last frame, the bot tried a jump. If the bot is still on the ground, it probably tried to jump in a vent or something
-
-	NavAgentProfile NavProfile;
-
-	AIMoveTaskList MovementTasks;
-
-	void Reset()
-	{
-		MovementTasks.clear();
-	}
-
-	void ClearPath()
-	{
-		MovementTasks.clear();
-	}
-};
-
 bool AINAV_IsPointDirectlyReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, Vector MaxAcceptableExtents = DefaultReachableExtents);
 bool AINAV_IsPointReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance = max_ai_use_reach, Vector* ClosestPoint = nullptr);
 Vector AINAV_FindClosestNavigablePointTo(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation);
@@ -417,6 +393,9 @@ bool AINAV_IsOffPhaseGateNode(const NavAgentProfile* NavProfile, const edict_t* 
 bool AINAV_IsOffWallClimbNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 
 Vector AINAV_GetFurthestVisiblePointOnPath(const Vector& ViewerLocation, const Vector& DesiredMoveDirection, const AvHAIPath* Path);
+
+bool AINAV_TraceMovementSegment(const Vector StartTrace, const Vector EndTrace, const enum_hull Hull, edict_t* IgnoreEdict, TraceResult& HitResult, bool& bHitMovementStructure);
+bool AINAV_TraceMovementSegment(const Vector MoveOrigin, const Vector Direction, float TraceDistance, const enum_hull Hull, edict_t* IgnoreEdict);
 
 // From the given start point, determine how high up the bot needs to climb to get to climb end. Will allow the bot to climb over railings
 float AINAV_FindZHeightForClimb(const Vector ClimbStart, const Vector ClimbEnd, const int HullNum);

@@ -283,7 +283,7 @@ Vector GetVisiblePointOnPlayerFromObserver(edict_t* Observer, edict_t* TargetPla
 	{
 		float Length = (TargetClass == AVH_USER3_ALIEN_PLAYER1) ? 55.0f : 110.0f;
 
-		Vector ForwardVector = UTIL_GetForwardVector(TargetPlayer->v.angles);
+		Vector ForwardVector = vGetForwardVector(TargetPlayer->v.angles);
 
 		Vector MinLoc = TargetCentre - (ForwardVector * Length);
 
@@ -774,4 +774,238 @@ char* UTIL_TaskTypeToChar(const EAITaskType TaskType)
 	}
 
 	return "None";
+}
+
+void AITASK_GenerateGuardWatchPoints(AvHAIPlayer* AIPlayer, const Vector& GuardLocation)
+{
+	if (!AIPlayer || !AIPlayer->IsValid() || !IsPlayerActiveInGame(AIPlayer->Edict)) { return; }
+
+	AIPlayer->GuardInfo.GuardPoints.clear();
+
+	const AvHTeamNumber BotTeam = AIPlayer->Player->GetTeam();
+	const AvHTeamNumber EnemyTeam = AIMGR_GetEnemyTeam(BotTeam);
+
+	const bool bEnemyIsAlien = GetGameRules()->GetTeam(EnemyTeam)->GetTeamType() == AVH_CLASS_TYPE_ALIEN;
+
+	const EAINavProfileIndex TestNavProfileIndex = (bEnemyIsAlien) ? EAINavProfileIndex::NAV_PROFILE_SKULK : EAINavProfileIndex::NAV_PROFILE_MARINE;
+
+	const NavAgentProfile* NavProfile = GetBaseAgentProfile(TestNavProfileIndex);
+
+	AvHAIPath TestPath;
+
+	vector<const AvHAIHive*> AllHives = AITAC_GetAllHives();
+
+	for (auto it = AllHives.begin(); it != AllHives.end(); it++)
+	{
+		const AvHAIHive* ThisHive = (*it);
+
+		if (!ThisHive) { continue; }
+
+		const Vector HiveFloorLocation = ThisHive->GetFloorLocation(TestNavProfileIndex);
+
+		if (vIsZero(HiveFloorLocation)) { continue; }
+
+		if (UTIL_QuickTrace(AIPlayer->Edict, GuardLocation, ThisHive->Location)) { continue; }
+
+		if (UTIL_QuickTrace(AIPlayer->Edict, GuardLocation + Vector(0.0f, 0.0f, 10.0f), ThisHive->Location) || vDist2DSq(GuardLocation, ThisHive->Location) < sqrf(UTIL_MetresToGoldSrcUnits(10.0f))) { continue; }
+
+		const bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, HiveFloorLocation, &TestPath, UTIL_MetresToGoldSrcUnits(10.0f));
+
+		if (!bFoundPath) { continue; }
+
+		const Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
+		const Vector FurtherFloorPoint = UTIL_FindFloor(FurthestPoint, nullptr) + Vector(0.0f, 0.0f, 36.0f);
+
+		const Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
+
+		bool bShouldAdd = true;
+
+		for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
+		{
+			const Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
+
+			if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
+			{
+				bShouldAdd = false;
+				break;
+			}
+		}
+
+		if (bShouldAdd)
+		{
+			AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
+		}
+	}
+
+	if (AIMGR_GetEnemyTeamType(EnemyTeam) == AVH_CLASS_TYPE_MARINE)
+	{
+		if (!UTIL_QuickTrace(nullptr, GuardLocation, AITAC_GetTeamStartingLocation(EnemyTeam)))
+		{
+			bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, AITAC_GetTeamStartingLocation(EnemyTeam), &TestPath, 500.0f);
+
+			if (bFoundPath)
+			{
+				Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
+				FurthestPoint.z += 64.0f;
+
+				Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
+
+				bool bShouldAdd = true;
+
+				for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
+				{
+					Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
+
+					if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
+					{
+						bShouldAdd = false;
+						break;
+					}
+				}
+
+				if (bShouldAdd)
+				{
+					AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
+				}
+			}
+		}
+	}
+
+	if (AIMGR_GetTeamType(AIPlayer->Player->GetTeam()) == AVH_CLASS_TYPE_MARINE)
+	{
+		if (!UTIL_QuickTrace(AIPlayer->Edict, GuardLocation, AITAC_GetTeamStartingLocation(AIPlayer->Player->GetTeam())))
+		{
+			if (vDist2DSq(GuardLocation, AITAC_GetTeamStartingLocation(AIPlayer->Player->GetTeam())) > sqrf(UTIL_MetresToGoldSrcUnits(15.0f)))
+			{
+				bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, AITAC_GetTeamStartingLocation(BotTeam), &TestPath, 500.0f);
+
+				if (bFoundPath)
+				{
+					Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
+					FurthestPoint.z += 64.0f;
+
+					Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
+
+					bool bShouldAdd = true;
+
+					for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
+					{
+						Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
+
+						if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
+						{
+							bShouldAdd = false;
+							break;
+						}
+					}
+
+					if (bShouldAdd)
+					{
+						AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
+					}
+				}
+			}
+		}
+	}
+}
+
+bool UTIL_GetStructureCollisionSizeForUser3(AvHUser3 inUser3, vec3_t& outMinSize, vec3_t& outMaxSize)
+{
+	switch (inUser3)
+	{
+		case AVH_USER3_COMMANDER_STATION:
+			outMinSize[0] = -45;
+			outMinSize[1] = -16;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 45;
+			outMaxSize[1] = 16;
+			outMaxSize[2] = 70.34;
+			return true;
+
+		case AVH_USER3_INFANTRYPORTAL:
+			outMinSize[0] = -25;
+			outMinSize[1] = -25;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 25;
+			outMaxSize[1] = 25;
+			outMaxSize[2] = 5;
+			return true;
+
+		case AVH_USER3_PHASEGATE:
+			outMinSize[0] = -55;
+			outMinSize[1] = -40;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 40;
+			outMaxSize[1] = 50;
+			outMaxSize[2] = 14.49;
+			return true;
+
+		case AVH_USER3_ARMORY:
+		case AVH_USER3_ADVANCED_ARMORY:
+			outMinSize[0] = -20;
+			outMinSize[1] = -20;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 20;
+			outMaxSize[1] = 20;
+			outMaxSize[2] = 62.1931;
+			return true;
+
+		case AVH_USER3_ARMSLAB:
+			outMinSize[0] = -30;
+			outMinSize[1] = -20;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 30;
+			outMaxSize[1] = 20;
+			outMaxSize[2] = 60;
+			return true;
+
+		case AVH_USER3_PROTOTYPE_LAB:
+			outMinSize[0] = -16;
+			outMinSize[1] = -16;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 16;
+			outMaxSize[1] = 16;
+			outMaxSize[2] = 67.7443;
+			return true;
+
+		case AVH_USER3_OBSERVATORY:
+			outMinSize[0] = -16;
+			outMinSize[1] = -16;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 16;
+			outMaxSize[1] = 16;
+			outMaxSize[2] = 80.7443;
+			return true;
+
+		case AVH_USER3_TURRET_FACTORY:
+		case AVH_USER3_ADVANCED_TURRET_FACTORY:
+			outMinSize[0] = -40;
+			outMinSize[1] = -25;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 40;
+			outMaxSize[1] = 25;
+			outMaxSize[2] = 50;
+			return true;
+
+		case AVH_USER3_TURRET:
+			outMinSize[0] = -16;
+			outMinSize[1] = -16;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 16;
+			outMaxSize[1] = 16;
+			outMaxSize[2] = 42;
+			return true;
+
+		case AVH_USER3_SIEGETURRET:
+			outMinSize[0] = -16;
+			outMinSize[1] = -16;
+			outMinSize[2] = 0;
+			outMaxSize[0] = 16;
+			outMaxSize[1] = 16;
+			outMaxSize[2] = 62.1931;
+			return true;
+
+		default:
+			return false;
+	}
 }

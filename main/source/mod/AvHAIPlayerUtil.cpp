@@ -552,19 +552,19 @@ Vector GetPlayerAttemptedMoveDirection(const edict_t* Player)
 {
 	if (Player->v.button == 0) { return g_vecZero; }
 
-	Vector ForwardDir = UTIL_GetForwardVector2D(Player->v.angles);
-	Vector RightDir = UTIL_GetVectorNormal2D(UTIL_GetCrossProduct(ForwardDir, UP_VECTOR));
+	Vector ForwardDir = vGetForwardVector2D(Player->v.angles);
+	Vector RightDir = vGetNormalized2D(vCrossProduct(ForwardDir, UP_VECTOR));
 
 	if (Player->v.button & IN_FORWARD)
 	{
 		if (Player->v.button & IN_RIGHT)
 		{
-			return UTIL_GetVectorNormal2D(ForwardDir + RightDir);
+			return vGetNormalized2D(ForwardDir + RightDir);
 		}
 
 		if (Player->v.button & IN_LEFT)
 		{
-			return UTIL_GetVectorNormal2D(ForwardDir - RightDir);
+			return vGetNormalized2D(ForwardDir - RightDir);
 		}
 
 		return ForwardDir;
@@ -573,16 +573,16 @@ Vector GetPlayerAttemptedMoveDirection(const edict_t* Player)
 	if (Player->v.button & IN_BACK)
 	{
 		Vector BackwardDir = -ForwardDir;
-		Vector RightDir = UTIL_GetCrossProduct(BackwardDir, UP_VECTOR);
+		Vector RightDir = vCrossProduct(BackwardDir, UP_VECTOR);
 
 		if (Player->v.button & IN_RIGHT)
 		{
-			return UTIL_GetVectorNormal2D(BackwardDir - RightDir);
+			return vGetNormalized2D(BackwardDir - RightDir);
 		}
 
 		if (Player->v.button & IN_LEFT)
 		{
-			return UTIL_GetVectorNormal2D(BackwardDir + RightDir);
+			return vGetNormalized2D(BackwardDir + RightDir);
 		}
 
 		return BackwardDir;
@@ -1044,7 +1044,7 @@ bool UTIL_QuickMovementTrace(edict_t* MoverEdict, Vector StartTrace, Vector EndT
 
 	if (Hit.fAllSolid || Hit.fStartSolid) { return false; }
 
-	const float WalkableSlopeAngle = UTIL_GetWalkableSlopeAngle(Hit.vecPlaneNormal);
+	const float WalkableSlopeAngle = vWalkableSlopeAngle(Hit.vecPlaneNormal);
 
 	if (WalkableSlopeAngle < 45.0f) { return true; }
 

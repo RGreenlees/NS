@@ -50,9 +50,9 @@ float clampf(float input, float inMin, float inMax);
 // Clamp int value between min and max
 float clampi(int input, int inMin, int inMax);
 // For any given view angle, ensure that the angle is expressed as a value between -180 and 180
-float UTIL_WrapAngle(float angle);
+float fWrapAngle(float angle);
 // For view angles, ensures that the angles do not exceed -180 or 180
-Vector UTIL_WrapAngles(Vector angles);
+Vector vWrapAngles(Vector angles);
 // Spherical linear interpolation of float from start to end at interp speed
 float fInterpTo(float start, float end, float DeltaTime, float InterpSpeed);
 // Linear interpolation of float from start to end at interp speed
@@ -107,24 +107,26 @@ void vClampViewAngles(Vector& ViewAngles);
 bool fNearlyEqual(const float f1, const float f2);
 
 // Returns the dot product of two unit vectors
-inline float UTIL_GetDotProduct(const Vector v1, const Vector v2) { return ((v1.x * v2.x) + (v1.y * v2.y) + (v1.z * v2.z)); }
+inline float vDotProduct(const Vector v1, const Vector v2) { return ((v1.x * v2.x) + (v1.y * v2.y) + (v1.z * v2.z)); }
 // Returns the dot product of two unit vectors excluding Z axis
-float UTIL_GetDotProduct2D(const Vector v1, const Vector v2);
+float vDotProduct2D(const Vector v1, const Vector v2);
+
+bool vAISegmentIntersectsAABB(const Vector Start, const Vector End, const Vector Mins, const Vector Maxs, float* ExitFraction = nullptr);
 
 // Normalize the unit vector (modifies input)
-void UTIL_NormalizeVector(Vector* vec);
+void vNormalizeVector(Vector* vec);
 // Normalize the unit vector without the Z axis (modifies input)
-void UTIL_NormalizeVector2D(Vector* vec);
+void vNormalizeVector2D(Vector* vec);
 // Returns a normalized copy of the input unit vector
-Vector UTIL_GetVectorNormal(const Vector vec);
+Vector vGetNormalized(const Vector vec);
 // Returns a normalized 2D copy of the input vector without Z axis
-Vector UTIL_GetVectorNormal2D(const Vector vec);
+Vector vGetNormalized2D(const Vector vec);
 //Returns the cross product of v1 and v2
-Vector UTIL_GetCrossProduct(const Vector v1, const Vector v2);
+Vector vCrossProduct(const Vector v1, const Vector v2);
 // Returns the surface normal of a poly defined at points v1, v2 and v3 (clockwise)
-Vector UTIL_GetSurfaceNormal(const Vector v1, const Vector v2, const Vector v3);
+Vector vSurfaceNormal(const Vector v1, const Vector v2, const Vector v3);
 
-float UTIL_GetWalkableSlopeAngle(const Vector v1);
+float vWalkableSlopeAngle(const Vector v1);
 
 bool vPointOverlaps3D(const Vector Point, const Vector MinBB, const Vector MaxBB);
 bool vPointOverlaps2D(const Vector Point, const Vector MinBB, const Vector MaxBB);
@@ -140,12 +142,7 @@ Vector vClosestPointOnBB2D(const Vector Point, const Vector MinBB, const Vector 
 void vScaleBB(Vector& MinBB, Vector& MaxBB, const float Scale);
 
 // WIP: Trying to get a working random unit vector in cone. Not currently used
-Vector UTIL_GetRandomUnitVectorInCone(const Vector ConeDirection, const float HalfAngleRadians);
-Vector random_unit_vector_within_cone(const Vector Direction, double HalfAngleRadians);
-
-// Takes in a bot's current view angle and a target direction to look in, and returns the appropriate view angles. Eases into the target
-Vector ViewInterpTo(const Vector CurrentViewAngles, const Vector& TargetDirection, const float DeltaTime, const float InterpSpeed);
-
+Vector vRandomUnitVectorInCone(const Vector ConeDirection, const float HalfAngleRadians);
 
 // LINE MATH
 
@@ -177,20 +174,20 @@ float UTIL_GoldSrcUnitsToMetres(const float GoldSrcUnits);
 // Converts angles to unit vector
 void UTIL_AnglesToVector(const Vector angles, Vector* fwd, Vector* right, Vector* up);
 // Returns unit vector pointing in direction of input angles
-Vector UTIL_GetForwardVector(const Vector angles);
+Vector vGetForwardVector(const Vector angles);
 // Returns 2D unit vector pointing in direction of input view angles, ignoring Z axis
-Vector UTIL_GetForwardVector2D(const Vector angles);
+Vector vGetForwardVector2D(const Vector angles);
 
 // GEOMETRY STUFF
 
 // Returns random point on a circle, assuming circle normal is (0, 0, 1)
-Vector UTIL_RandomPointOnCircle(const Vector origin, const float radius);
+Vector vRandomPointOnCircle(const Vector origin, const float radius);
 
 // Returns the required pitch needed to hit the target point from launch point, taking projectile speed and gravity into account
 Vector GetPitchForProjectile(Vector LaunchPoint, Vector TargetPoint, const float ProjectileSpeed, const float Gravity);
 
 // Confirms if the given point is on the inside of a frustum plane or not
-bool UTIL_PointInsidePlane(const AvHBotViewFrustumPlane* plane, const Vector point);
+bool vPointInsidePlane(const AvHBotViewFrustumPlane* plane, const Vector point);
 
 // Returns the required launch unit vector needed to hit the target point from launch point, taking projectile speed and gravity into account
 Vector vGetLaunchAngleForProjectile(Vector LaunchPoint, Vector TargetPoint, const float ProjectileSpeed, const float Gravity);

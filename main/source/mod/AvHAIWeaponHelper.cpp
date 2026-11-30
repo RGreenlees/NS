@@ -489,7 +489,7 @@ Vector UTIL_GetGrenadeThrowTarget(edict_t* Player, const Vector TargetLocation, 
 
 	if (AINAV_IsPointDirectlyReachable(NavProfile, Player->v.origin, TargetLocation))
 	{
-		Vector Orientation = UTIL_GetVectorNormal(Player->v.origin - TargetLocation);
+		Vector Orientation = vGetNormalized(Player->v.origin - TargetLocation);
 
 		Vector NewSpot = TargetLocation + (Orientation * UTIL_MetresToGoldSrcUnits(1.5f));
 
@@ -516,7 +516,7 @@ Vector UTIL_GetGrenadeThrowTarget(edict_t* Player, const Vector TargetLocation, 
 		return FurthestPointVisible;
 	}
 
-	Vector ThrowDir = UTIL_GetVectorNormal(FurthestPointVisible - Player->v.origin);
+	Vector ThrowDir = vGetNormalized(FurthestPointVisible - Player->v.origin);
 
 	Vector LineEnd = FurthestPointVisible + (ThrowDir * UTIL_MetresToGoldSrcUnits(5.0f));
 
@@ -887,113 +887,6 @@ bool UTIL_PlayerHasWeapon(const AvHPlayer* Player, const EAIWeaponId DesiredComb
 	return (Weapon && Weapon->m_iEnabled);
 }
 
-EAIAttackResult PerformAttackLOSCheck(AvHAIPlayer* pBot, const EAIWeaponId Weapon, const Vector TargetLocation)
-{
-	if (!TargetLocation) { return EAIAttackResult::ATTACK_INVALIDTARGET; }
-
-	if (Weapon == EAIWeaponId::WEAPON_INVALID) { return EAIAttackResult::ATTACK_NOWEAPON; }
-
-	// Don't need aiming or special LOS checks for primal scream as it's AoE buff
-	if (Weapon == EAIWeaponId::WEAPON_LERK_PRIMALSCREAM)
-	{
-		return EAIAttackResult::ATTACK_SUCCESS;
-	}
-
-	// Add a LITTLE bit of give to avoid edge cases where the bot is a smidge out of range
-	float MaxWeaponRange = GetMaxIdealWeaponRange(Weapon) - 5.0f;
-
-	// Don't need aiming or special LOS checks for Xenocide as it's an AOE attack, just make sure we're close enough and don't have a wall in the way
-	if (Weapon == EAIWeaponId::WEAPON_SKULK_XENOCIDE)
-	{
-		if (vDist3DSq(pBot->Edict->v.origin, TargetLocation) <= sqrf(MaxWeaponRange) && UTIL_QuickTrace(pBot->Edict, pBot->Edict->v.origin, TargetLocation))
-		{
-			return EAIAttackResult::ATTACK_SUCCESS;
-		}
-		else
-		{
-			return EAIAttackResult::ATTACK_OUTOFRANGE;
-		}
-	}
-
-	// For charge and stomp, we can go through stuff so don't need to check for being blocked
-	if (Weapon == EAIWeaponId::WEAPON_ONOS_CHARGE || Weapon == EAIWeaponId::WEAPON_ONOS_STOMP)
-	{
-		if (vDist3DSq(pBot->Edict->v.origin, TargetLocation) > sqrf(MaxWeaponRange)) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-		if (!UTIL_QuickTrace(pBot->Edict, pBot->Edict->v.origin, TargetLocation) || fabsf(TargetLocation.z - TargetLocation.z) > 50.0f) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-		return EAIAttackResult::ATTACK_SUCCESS;
-	}
-
-	TraceResult hit;
-
-	Vector StartTrace = pBot->CurrentEyePosition;
-
-	Vector AttackDir = UTIL_GetVectorNormal(TargetLocation - StartTrace);
-
-	Vector EndTrace = pBot->CurrentEyePosition + (AttackDir * MaxWeaponRange);
-
-	if (vDist3DSq(StartTrace, EndTrace) < vDist3DSq(StartTrace, TargetLocation)) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-	UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, pBot->Edict->v.pContainingEntity, &hit);
-
-	return (hit.flFraction >= 1.0f) ? EAIAttackResult::ATTACK_SUCCESS : EAIAttackResult::ATTACK_BLOCKED;
-}
-
-EAIAttackResult PerformAttackLOSCheck(AvHAIPlayer* pBot, const EAIWeaponId Weapon, const Vector TargetLocation, const edict_t* Target)
-{
-	if (!TargetLocation) { return EAIAttackResult::ATTACK_INVALIDTARGET; }
-
-	if (Weapon == EAIWeaponId::WEAPON_INVALID) { return EAIAttackResult::ATTACK_NOWEAPON; }
-
-	// Don't need aiming or special LOS checks for primal scream as it's AoE buff
-	if (Weapon == EAIWeaponId::WEAPON_LERK_PRIMALSCREAM)
-	{
-		return EAIAttackResult::ATTACK_SUCCESS;
-	}
-
-	// Add a LITTLE bit of give to avoid edge cases where the bot is a smidge out of range
-	float MaxWeaponRange = GetMaxIdealWeaponRange(Weapon) - 5.0f;
-
-	// Don't need aiming or special LOS checks for Xenocide as it's an AOE attack, just make sure we're close enough and don't have a wall in the way
-	if (Weapon == EAIWeaponId::WEAPON_SKULK_XENOCIDE)
-	{
-		if (vDist3DSq(pBot->Edict->v.origin, TargetLocation) <= sqrf(MaxWeaponRange) && UTIL_QuickTrace(pBot->Edict, pBot->Edict->v.origin, TargetLocation))
-		{
-			return EAIAttackResult::ATTACK_SUCCESS;
-		}
-		else
-		{
-			return EAIAttackResult::ATTACK_OUTOFRANGE;
-		}
-	}
-
-	// For charge and stomp, we can go through stuff so don't need to check for being blocked
-	if (Weapon == EAIWeaponId::WEAPON_ONOS_CHARGE || Weapon == EAIWeaponId::WEAPON_ONOS_STOMP)
-	{
-		if (vDist3DSq(pBot->Edict->v.origin, TargetLocation) > sqrf(MaxWeaponRange)) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-		if (!UTIL_QuickTrace(pBot->Edict, pBot->Edict->v.origin, TargetLocation) || fabsf(TargetLocation.z - TargetLocation.z) > 50.0f) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-		return EAIAttackResult::ATTACK_SUCCESS;
-	}
-
-	TraceResult hit;
-
-	Vector StartTrace = pBot->CurrentEyePosition;
-
-	Vector AttackDir = UTIL_GetVectorNormal(TargetLocation - StartTrace);
-
-	Vector EndTrace = pBot->CurrentEyePosition + (AttackDir * MaxWeaponRange);
-
-	if (vDist3DSq(StartTrace, EndTrace) < vDist3DSq(StartTrace, TargetLocation)) { return EAIAttackResult::ATTACK_OUTOFRANGE; }
-
-	UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, pBot->Edict->v.pContainingEntity, &hit);
-
-	return (hit.flFraction >= 1.0f || hit.pHit == Target) ? EAIAttackResult::ATTACK_SUCCESS : EAIAttackResult::ATTACK_BLOCKED;
-
-}
-
 EAIAttackResult PerformAttackLOSCheck(const Vector Location, const EAIWeaponId Weapon, const edict_t* Target)
 {
 	if (!UTIL_IsEdictActive(Target)) { return EAIAttackResult::ATTACK_INVALIDTARGET; }
@@ -1033,7 +926,7 @@ EAIAttackResult PerformAttackLOSCheck(const Vector Location, const EAIWeaponId W
 
 	Vector StartTrace = Location;
 
-	Vector AttackDir = UTIL_GetVectorNormal(EntityLocation - StartTrace);
+	Vector AttackDir = vGetNormalized(EntityLocation - StartTrace);
 
 	Vector EndTrace = Location + (AttackDir * MaxWeaponRange);
 

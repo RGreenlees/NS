@@ -642,7 +642,7 @@ Vector AINAV_FindNewPathStartPoint(const NavAgentProfile* NavProfile, const AvHA
 
 	// Add a slight bias towards trying to move forward if on a railing or other narrow bit of navigable terrain
 	// rather than potentially dropping back off it the wrong way
-	Vector GeneralDir = UTIL_GetVectorNormal2D(Destination - FloorLocation);
+	Vector GeneralDir = vGetNormalized2D(Destination - FloorLocation);
 	Vector CheckLocation = Result + (GeneralDir * 16.0f);
 
 	Vector AdjustedCheckLocation = AINAV_AdjustPointForPathfinding(NavProfile, CheckLocation);
@@ -1268,10 +1268,10 @@ bool AINAV_IsFallMoveComplete(const NavAgentProfile* NavProfile, const edict_t* 
 
 	if (bHasNextPathNode && !NextPathNode->IsPrecisionMove())
 	{
-		Vector ThisMoveDir = UTIL_GetVectorNormal2D(CurrentPathNode->ToLocation - CurrentPathNode->FromLocation);
-		Vector NextMoveDir = UTIL_GetVectorNormal2D(NextPathNode->ToLocation - NextPathNode->FromLocation);
+		Vector ThisMoveDir = vGetNormalized2D(CurrentPathNode->ToLocation - CurrentPathNode->FromLocation);
+		Vector NextMoveDir = vGetNormalized2D(NextPathNode->ToLocation - NextPathNode->FromLocation);
 
-		float MoveDot = UTIL_GetDotProduct2D(ThisMoveDir, NextMoveDir);
+		float MoveDot = vDotProduct2D(ThisMoveDir, NextMoveDir);
 
 		if (MoveDot > 0.0f)
 		{
@@ -1305,10 +1305,10 @@ bool AINAV_IsJumpMoveComplete(const NavAgentProfile* NavProfile, const edict_t* 
 
 	if (bHasNextPathNode && !NextPathNode->IsPrecisionMove())
 	{
-		Vector ThisMoveDir = UTIL_GetVectorNormal2D(CurrentPathNode->ToLocation - CurrentPathNode->FromLocation);
-		Vector NextMoveDir = UTIL_GetVectorNormal2D(NextPathNode->ToLocation - NextPathNode->FromLocation);
+		Vector ThisMoveDir = vGetNormalized2D(CurrentPathNode->ToLocation - CurrentPathNode->FromLocation);
+		Vector NextMoveDir = vGetNormalized2D(NextPathNode->ToLocation - NextPathNode->FromLocation);
 
-		float MoveDot = UTIL_GetDotProduct2D(ThisMoveDir, NextMoveDir);
+		float MoveDot = vDotProduct2D(ThisMoveDir, NextMoveDir);
 
 		if (MoveDot >= 0.0f)
 		{
@@ -1479,7 +1479,7 @@ Vector AINAV_GetFurthestVisiblePointOnPath(const Vector& ViewerLocation, const V
 
 		const bool bCheckMoveDirection = !vIsZero(DesiredMoveDirection);
 
-		if (bCheckMoveDirection && UTIL_GetDotProduct2D(UTIL_GetVectorNormal2D(CheckNode->ToLocation - ViewerLocation), DesiredMoveDirection) < 0.0f)
+		if (bCheckMoveDirection && vDotProduct2D(vGetNormalized2D(CheckNode->ToLocation - ViewerLocation), DesiredMoveDirection) < 0.0f)
 		{
 			continue;
 		}
@@ -1489,7 +1489,7 @@ Vector AINAV_GetFurthestVisiblePointOnPath(const Vector& ViewerLocation, const V
 			return CheckNode->ToLocation;
 		}
 
-		const Vector Dir = UTIL_GetVectorNormal(CheckNode->FromLocation - CheckNode->ToLocation);
+		const Vector Dir = vGetNormalized(CheckNode->FromLocation - CheckNode->ToLocation);
 
 		const float Dist = vDist3D(CheckNode->FromLocation, CheckNode->ToLocation);
 		const int Steps = (int)floorf(Dist / 50.0f);
@@ -1573,4 +1573,132 @@ char* UTIL_MovementTaskTypeToChar(const EAIMovementTaskType TaskType)
 	}
 
 	return "None";
+}
+
+bool AINAV_TraceMovementSegment(const Vector StartTrace, const Vector EndTrace, const enum_hull Hull, edict_t* IgnoreEdict, TraceResult& HitResult, bool& bHitMovementStructure)
+{
+	const edict_t* HitStructure = AITAC_GetStructureBlockingTrace(StartTrace, EndTrace, Hull, IgnoreEdict);
+
+	bHitMovementStructure = !FNullEnt(HitStructure);
+
+	if (bHitMovementStructure)
+	{
+		memset(&HitResult, 0, sizeof(HitResult));
+		return true;
+	}
+
+	const Vector HullExtents = (Hull == point_hull) ? ZERO_VECTOR : Vector(16.0f, 16.0f, 18.0f);
+	Vector EngineTraceStart = StartTrace;
+
+	for (int SkippedCustomBoxes = 0; SkippedCustomBoxes < 8; ++SkippedCustomBoxes)
+	{
+		UTIL_TraceHull(EngineTraceStart, EndTrace, ignore_monsters, Hull, IgnoreEdict, &HitResult);
+
+		if (HitResult.flFraction >= 0.99f && !HitResult.fStartSolid && !HitResult.fAllSolid) { return false; }
+
+		if (FNullEnt(HitResult.pHit)) { return true; }
+
+		vec3_t CustomMins;
+		vec3_t CustomMaxs;
+
+		if (!UTIL_GetStructureCollisionSizeForUser3((AvHUser3)HitResult.pHit->v.iuser3, CustomMins, CustomMaxs)) { return true; }
+
+		const edict_t* HitStructure = AITAC_GetStructureBlockingTrace(EngineTraceStart, EndTrace, Hull, IgnoreEdict, HitResult.pHit);
+
+		if (!FNullEnt(HitStructure)) { return true; }
+
+		const Vector ExpandedMins = HitResult.pHit->v.absmin - HullExtents;
+		const Vector ExpandedMaxs = HitResult.pHit->v.absmax + HullExtents;
+		float ExitFraction = 1.0f;
+
+		if (!vAISegmentIntersectsAABB(EngineTraceStart, EndTrace, ExpandedMins, ExpandedMaxs, &ExitFraction) || ExitFraction >= 1.0f) { break; }
+
+		EngineTraceStart = EngineTraceStart + ((EndTrace - EngineTraceStart) * min(ExitFraction + 0.001f, 1.0f));
+	}
+
+	// A rejected server bbox can mask world geometry. Check the world separately
+	// if there was no remaining segment beyond that bbox.
+	UTIL_TraceHull(StartTrace, EndTrace, ignore_monsters, Hull, IgnoreEdict, &HitResult);
+
+	return HitResult.flFraction < 0.99f || HitResult.fStartSolid || HitResult.fAllSolid;
+}
+
+bool AINAV_TraceMovementSegment(const Vector MoveOrigin, const Vector Direction, float TraceDistance, const enum_hull Hull, edict_t* IgnoreEdict)
+{
+	const Vector DirectionNormal = vGetNormalized2D(Direction);
+
+	if (vIsZero(DirectionNormal)) { return true; }
+
+	float DistanceRemaining = TraceDistance;
+
+	Vector StartTrace = MoveOrigin;
+	Vector TraceDirection = DirectionNormal;
+
+	while (DistanceRemaining > 0.1f)
+	{
+		const Vector EndTrace = StartTrace + (TraceDirection * DistanceRemaining);
+
+		const edict_t* HitStructure = AITAC_GetStructureBlockingTrace(StartTrace, EndTrace, Hull, IgnoreEdict);
+
+		if (!FNullEnt(HitStructure))
+		{
+			return false;
+		}
+
+		TraceResult HitResult;
+
+		UTIL_TraceHull(StartTrace, EndTrace, ignore_monsters, Hull, IgnoreEdict, &HitResult);
+
+		if (HitResult.flFraction >= 0.99f) { return true; }
+
+		if (HitResult.fAllSolid || HitResult.fStartSolid)
+		{
+			return false;
+		}
+
+		const float HitSlopeAngle = vWalkableSlopeAngle(HitResult.vecPlaneNormal);
+
+		DistanceRemaining -= DistanceRemaining * HitResult.flFraction;
+
+		if (HitSlopeAngle <= 45.0f)
+		{
+			StartTrace = HitResult.vecEndPos;
+			StartTrace.z += 5.0f;
+			continue;
+		}
+
+		float StepHeight = 1.0f;
+		const float PreviousFraction = HitResult.flFraction;
+
+		bool bMadeItOverStep = false;
+
+		while (StepHeight < 16.0f)
+		{
+			const Vector StepTraceStart = StartTrace + Vector(0.0f, 0.0f, StepHeight);
+			const Vector StepTraceEnd = EndTrace + Vector(0.0f, 0.0f, StepHeight);
+
+			UTIL_TraceHull(StepTraceStart, StepTraceEnd, ignore_monsters, Hull, IgnoreEdict, &HitResult);
+
+			if (HitResult.fAllSolid || HitResult.fStartSolid) { return false; }
+
+			if (HitResult.flFraction >= 0.99f) { return true; }
+
+			if (HitResult.flFraction > PreviousFraction)
+			{
+				DistanceRemaining -= DistanceRemaining * HitResult.flFraction;
+				StartTrace = HitResult.vecEndPos;
+				bMadeItOverStep = true;
+				break;
+			}
+
+			StepHeight += 1.0f;
+		}
+
+		if (!bMadeItOverStep)
+		{
+			return false;
+		}
+	}
+
+	return true;
 }

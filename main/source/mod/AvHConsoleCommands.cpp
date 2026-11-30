@@ -1487,7 +1487,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 		edict_t* ListenEdict = INDEXENT(1);
 
 		Vector StartTrace = GetPlayerEyePosition(ListenEdict);
-		Vector EndTrace = StartTrace + UTIL_GetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
+		Vector EndTrace = StartTrace + vGetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
 
 		TraceResult Result;
 		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, ListenEdict->v.pContainingEntity, &Result);
@@ -1519,7 +1519,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 		edict_t* ListenEdict = INDEXENT(1);
 
 		Vector StartTrace = GetPlayerEyePosition(ListenEdict);
-		Vector EndTrace = StartTrace + UTIL_GetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
+		Vector EndTrace = StartTrace + vGetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
 
 		TraceResult Result;
 		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, ListenEdict->v.pContainingEntity, &Result);

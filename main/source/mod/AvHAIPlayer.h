@@ -1,3 +1,5 @@
+#pragma once
+
 #ifndef AVH_AI_PLAYER_H
 #define AVH_AI_PLAYER_H
 
@@ -7,6 +9,7 @@
 #include "AvHAIMath.h"
 #include "AvHAITactical.h"
 #include "AvHAINavigation.h"
+#include "AvHAIMoveComponent.h"
 
 // These define the bot's view frustum sides
 #define FRUSTUM_PLANE_TOP 0
@@ -36,67 +39,11 @@ enum class EAICombatStrategy
 	COMBAT_STRATEGY_ATTACK		// Attack the enemy
 };
 
-enum class EAIMovementTraceType
-{
-	HEAD_CENTER = 0,
-	HEAD_LEFT,
-	HEAD_RIGHT,
-	ORIGIN_CENTER,
-	ORIGIN_LEFT,
-	ORIGIN_RIGHT,
-	LOWER_CENTER,
-	LOWER_LEFT,
-	LOWER_RIGHT
-};
-
-struct AvHAIMovementInput
-{
-	float			ForwardMove = 0.0f;
-	float			SideMove = 0.0f;
-	float			UpMove = 0.0f;
-	int				Button = 0;
-	int				Impulse = 0;
-	Vector			RequiredLookLocation = g_vecZero; // Where the bot MUST look to complete this movement (e.g. look up on ladder)
-	Vector			DesiredLookLocation = g_vecZero;  // Where the bot might want to look if they're not doing a precise movement (e.g. an enemy target)
-	EAIWeaponId		DesiredCombatWeapon = EAIWeaponId::WEAPON_INVALID; // Which weapon the bot desires to use (e.g. for combat)
-	EAIWeaponId		DesiredMovementWeapon = EAIWeaponId::WEAPON_INVALID; // Always takes priority over the combat weapon as it's needed for movement
-	Vector			DesiredMoveDirection = g_vecZero;
-	Vector			VelocityOverride = g_vecZero; // Used to force a bot's velocity to a particular direction/magnitude for "cheating" moves
-	bool			bSnapView = false; // For this frame, should the bot forcefully snap its view to the target position?
-	bool			bShouldWalk = false;
-	bool			bShouldCrouch = false;
-
-	void Clear()
-	{
-		ForwardMove = 0.0f;
-		SideMove = 0.0f;
-		UpMove = 0.0f;
-		Button = 0;
-		Impulse = 0;
-		RequiredLookLocation = g_vecZero;
-		DesiredLookLocation = g_vecZero;
-		DesiredCombatWeapon = EAIWeaponId::WEAPON_INVALID;
-		DesiredMovementWeapon = EAIWeaponId::WEAPON_INVALID;
-		DesiredMoveDirection = g_vecZero;
-		VelocityOverride = g_vecZero;
-		bShouldWalk = false;
-		bShouldCrouch = false;
-		bSnapView = false;
-	}
-
-	void ClearMovementOutputs()
-	{
-		ForwardMove = 0.0f;
-		SideMove = 0.0f;
-		UpMove = 0.0f;
-	}
-
-	void GenerateMovementOutputs(const Vector& CurrentViewAngles, float MaxSpeed);
-};
-
-
 struct AvHAIViewInfo
 {
+	Vector DesiredLookTarget = g_vecZero;
+	bool bSnapView = false;
+
 	Vector InterpolatingViewTarget = g_vecZero;
 	Vector CurrentInterpolatedView = g_vecZero;
 	float LastTargetTrackUpdate = 0.0f; // Add a delay to how frequently a bot can track a target's movements
@@ -121,11 +68,12 @@ typedef std::vector<AvHAIBotMsg> AvHAIPendingMessageList;
 
 struct AvHAIGuardInfo
 {
-	Vector GuardLocation = g_vecZero; // What position are we guarding?
+	Vector GuardLocation = g_vecZero; // The central guard location, bot will not stray further than GuardRadius from this position, and will always ensure they have LOS to it
 	Vector GuardStandPosition = g_vecZero; // Where the bot should stand to guard position (moves around a bit)
 	std::vector<Vector> GuardPoints; // All potential areas to watch that an enemy could approach from
 	int NumGuardPoints = 0; // How many watch areas there are for the current location
 	Vector GuardLookLocation = g_vecZero; // Which area are we currently watching?
+	float GuardRadius = 0.0f; // The bot will randomly shift around within this radius. 0.0 means stay fixed to the guard location and don't move.
 	float GuardStartLookTime = 0.0f; // When did we start watching the current area?
 	float ThisGuardLookTime = 0.0f; // How long should we watch this area for?
 	float ThisGuardStandTime = 0.0f; // How long should we watch this area for?
@@ -164,49 +112,17 @@ struct AvHAIPlayerTask
 	float TaskLength = 0.0f; // If a task has gone on longer than this time, it will be considered completed
 };
 
-struct AvHAIStuckTracker
-{
-	float LastStuckCheckTime = 0.0f; // Last time the bot checked if it had successfully moved
-	float TotalStuckTime = 0.0f; // Total time the bot has spent stuck
-	Vector LastBotPosition = g_vecZero;
-	Vector MoveDestination = g_vecZero;
-	bool bPathFollowFailed = false;
-
-	void Clear()
-	{
-		LastStuckCheckTime = 0.0f;
-		TotalStuckTime = 0.0f;
-		LastBotPosition = g_vecZero;
-		MoveDestination = g_vecZero;
-		bPathFollowFailed = false;
-	}
-};
-
 struct AvHAIPlayer
 {
 	AvHPlayer* Player = nullptr;
 	edict_t* Edict = nullptr;
-	AvHTeamNumber	Team = TEAM_IND;
-	AvHAIMovementInput NextFrameMovementInput;
 	byte			AdjustedMsec = 0;
 
 	bool bIsPendingKill = false;
 	bool bIsInactive = false;
+	bool bIsInitialized = false;
 
 	float LastUseTime = 0.0f;
-
-	Vector SpawnLocation = g_vecZero;
-	Vector DesiredMovementDir = g_vecZero;
-	Vector CurrentEyePosition = g_vecZero;
-	Vector CurrentFloorPosition = g_vecZero;
-
-	Vector CollisionHullBottomLocation = g_vecZero;
-	Vector CollisionHullTopLocation = g_vecZero;
-
-	EAIWeaponId DesiredMoveWeapon = EAIWeaponId::WEAPON_INVALID;
-	EAIWeaponId DesiredCombatWeapon = EAIWeaponId::WEAPON_INVALID;
-
-	AvHBotViewFrustumPlane viewFrustum[6]; // Bot's view frustum. Essentially, their "screen" for determining visibility of stuff
 
 	AvHAIEnemyStatus TrackedEnemies[32];
 	int CurrentEnemy = -1;
@@ -219,16 +135,17 @@ struct AvHAIPlayer
 	AvHAIPlayerTask CommanderTask; // Task assigned by the commander
 	AvHAIPlayerTask* CurrentTask = &PrimaryBotTask; // Bot's current task they're performing
 
-	float BotNextTaskEvaluationTime = 0.0f;
-
 	AvHAISkillLevel BotSkillSettings;
 
-	char PathStatus[128]; // Debug used to help figure out what's going on with a bot's path finding
-	char MoveStatus[128]; // Debug used to help figure out what's going on with a bot's steering
-
-	AvHAINavStatus BotNavInfo; // Bot's movement information, their current path, where in the path they are etc.
+	AvHAIMoveComponent BotNavInfo; // Bot's movement information, their current path, where in the path they are etc.
 
 	AvHAIPendingMessageList PendingMessages;
+
+	EAIWeaponId RequiredCombatWeapon = EAIWeaponId::WEAPON_INVALID;
+	AvHMessageID Impulse = MESSAGE_NULL;
+	int ButtonInputs = 0;
+	Vector DesiredLookLocation = g_vecZero;
+	bool bSnapView = false;
 
 	float LastCombatTime = 0.0f;
 
@@ -236,43 +153,22 @@ struct AvHAIPlayer
 
 	float LastRequestTime = 0.0f; // When bot last used a voice line to request something. Prevents spam
 
-	float LastTeleportTime = 0.0f; // Last time the bot teleported somewhere
-
 	AvHAIViewInfo ViewInfo;
 
-	Vector DesiredLookDirection = g_vecZero; // What view angle is the bot currently turning towards
-	Vector InterpolatedLookDirection = g_vecZero; // Used to smoothly interpolate the bot's view rather than snap instantly like an aimbot
-	Vector MoveLookLocation = g_vecZero; // If the bot has to look somewhere specific for movement (e.g. up for a ladder or wall-climb), this will override LookTargetLocation so the bot doesn't get distracted and mess the move up
-	bool bSnapView = false; // Use for rapid, precise snapping of the bot's view to the target. Useful if the bot requires more precise view angles for movement or other reasons
 	float LastTargetTrackUpdate = 0.0f; // Add a delay to how frequently a bot can track a target's movements
-	float ViewInterpolationSpeed = 0.0f; // How fast should the bot turn its view? Depends on distance to turn
-	float ViewInterpStartedTime = 0.0f; // Used for interpolation
-
-	float ViewUpdateRate = 0.2f; // How frequently the bot can react to new sightings of enemies etc.
-	float LastViewUpdateTime = 0.0f; // Used to throttle view updates based on ViewUpdateRate
-
-	Vector ViewForwardVector = g_vecZero; // Bot's current forward unit vector
 	Vector LastSafeLocation = g_vecZero;
-	Vector LastOpenSpace = g_vecZero;
 
 	int ExperiencePointsAvailable = 0; // How much experience the bot has to spend
 	AvHMessageID NextCombatModeUpgrade = MESSAGE_NULL;
 
-	float ThinkDelta = 0.0f; // How long since this bot last ran AIPlayerThink
-	float LastThinkTime = 0.0f; // When the bot last ran AIPlayerThink
-
-	float ServerUpdateDelta = 0.0f; // How long since we last called RunPlayerMove
-	float LastServerUpdateTime = 0.0f; // When we last called RunPlayerMove
-
 	float HearingThreshold = 0.0f; // How loud does a sound need to be before the bot detects it? This is set when hearing a sound so that louder sounds drown out quieter ones, and decrements quickly
-
-	int DebugValue = 0; // Used for debugging the bot
 
 	Vector DebugDestination = g_vecZero;
 
+	void Initialize();
 	inline bool IsValid() const { return Player != nullptr && !FNullEnt(Edict) && !Edict->free; }
-	bool HasValidPath() const;
 	inline const NavAgentProfile* GetNavProfile() const { return &BotNavInfo.NavProfile; }
+	inline bool IsInitialized() const { return bIsInitialized; }
 	bool IsOnGround() const;
 	bool IsOnLadder() const;
 	bool IsWallSticking() const;
@@ -282,11 +178,11 @@ struct AvHAIPlayer
 	enum_hull GetPlayerHull(bool bIsCrouching) const;
 	float GetPlayerRadius() const;
 	float GetPlayerHeight() const;
-	void AddMovementTask(AvHAIMoveTask& NewTask);
+	bool HasLookTarget() const;
+	Vector GetLookTarget() const;
+
 	EAINavMoveResult MoveTo(const Vector& DesiredLocation);
-	EAINavMoveResult MoveToWithoutNav(const Vector& DesiredLocation);
-	EAINavMoveResult ProgressMovementTasks();
-	AvHAIMoveTask* GetCurrentMoveTask();
+
 	inline Vector GetLocation() const { return Edict->v.origin; }
 	inline Vector GetVelocity() const { return Edict->v.velocity; }
 	Vector GetEyePosition() const;
@@ -305,8 +201,8 @@ struct AvHAIPlayer
 	void UpdateView(float DeltaTime);
 	void BotUpdateDesiredViewRotation();
 	void InterpolateView(float DeltaTime);
-	void LookAt(const Vector& LocationTarget);
-	void LookAt(const edict_t* Target);
+	void LookAt(const Vector& LocationTarget, const bool bSnapView = false);
+	void LookAt(const edict_t* Target, const bool bSnapView = false);
 	void UpdateViewFrustum();
 	bool IsObjectInFOV(const edict_t* Object) const;
 	bool UseObject(edict_t* Object, bool bUseContinuously = false);
@@ -328,54 +224,10 @@ struct AvHAIPlayer
 	void TakeDamage(float DamageAmount, const edict_t* Inflictor);
 	void UpdateNavProfile();
 
-	EAINavMoveResult FollowPath(AvHAIPath* Path);
-	bool NextMove(AvHAIPath* Path);
-	bool NextSwimMove(AvHAIPath* Path);
-
-	void CheckGroundMoveStuckAndReact(AvHAIPath* Path);
-	void CheckFallMoveStuckAndReact(AvHAIPath* Path);
-	void CheckJumpMoveStuckAndReact(AvHAIPath* Path);
-	void CheckLadderMoveStuckAndReact(AvHAIPath* Path);
-	void CheckWallClimbMoveStuckAndReact(AvHAIPath* Path);
-
-	bool NewGroundMove(AvHAIPath* Path);
-	bool NewFallMove(AvHAIPath* Path);
-	bool NewJumpMove(AvHAIPath* Path);
-	bool NewLadderMove(AvHAIPath* Path);
-	bool NewMountLadderMove(AvHAIPath* Path);
-	bool NewClimbUpLadderMove(AvHAIPath* Path);
-	bool NewClimbDownLadderMove(AvHAIPath* Path);
-	bool NewPlatformMove(AvHAIPath* Path);
-	bool NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Platform);
-	bool NewRidePlatformMove(AvHAIPath* Path, const edict_t* Platform, const Vector& DesiredStop);
-	bool NewPhaseGateMove(AvHAIPath* Path);
-	bool NewWallClimbMove(AvHAIPath* Path);
-	bool NewBlinkClimbMove(AvHAIPath* Path);
-
-	// Returns true once the current move is successfully aborted
-	bool CanAbortCurrentMove();
-
-	// Checks the bot's current path and sees if there are any necessary movement tasks to progress (e.g. press button, break something)
-	// Returns true if a movement task was required and added.
-	bool CheckAndAddRequiredMovementTasks(const AvHAIPath* Path, const AvHAIMoveTask* CurrentMoveTask, AvHAIMoveTask& NewMoveTask);
-
-	bool IsMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsMoveMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsPickupMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsTouchMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsUseMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsBreakMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsWeldMovementTaskComplete(const AvHAIMoveTask* Task);
-	bool IsObtainWeaponMovementTaskComplete(const AvHAIMoveTask* Task);
-
-	void RemoveTask(const AvHAIMoveTask* Task);
-
 	bool HasWeapon(EAIWeaponId DesiredWeapon);
 	void ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon);
 
-	void HandlePlayerAvoidance(const AvHAIPathNode* CurrentPathNode);
-	void HandleGroundPlayerAvoidance(const AvHAIPathNode* CurrentPathNode);
-	void HandleLadderPlayerAvoidance(const AvHAIPathNode* CurrentPathNode);
+	AvHTeamNumber GetTeam() const;
 
 	void DEBUG_DrawPath();
 
@@ -384,15 +236,11 @@ struct AvHAIPlayer
 	// Returns true if trace completed without hitting anything
 	bool QuickMovementTrace(EAIMovementTraceType TraceType, const Vector MoveDir, bool bPointTrace, float TraceDistance = 5.0f);
 
-	EAINavMoveResult ProgressMoveTask(AvHAIMoveTask* MoveTask);
-	EAINavMoveResult ProgressBreakTask(AvHAIMoveTask* MoveTask);
-	EAINavMoveResult ProgressUseTask(AvHAIMoveTask* MoveTask);
-	EAINavMoveResult ProgressWeldTask(AvHAIMoveTask* MoveTask);
-	EAINavMoveResult ProgressObtainWeaponTask(AvHAIMoveTask* MoveTask);
-
 	EAIAttackResult PerformAttackLOSCheck(const EAIWeaponId Weapon, const edict_t* Target);
 
 	void PrintDebugInfo();
+
+	void GuardArea(const Vector& GuardPosition, float MaxRadius);
 };
 
 #endif

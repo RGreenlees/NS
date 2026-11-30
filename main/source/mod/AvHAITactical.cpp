@@ -57,6 +57,133 @@ edict_t* LastSeenLerkTeamB = nullptr; // Track who went lerk on team B last time
 float LastSeenLerkTeamATime = 0.0f;
 float LastSeenLerkTeamBTime = 0.0f;
 
+bool bStructureTraceListModified = false;
+
+namespace
+{
+	struct AIMovementStructureCollision
+	{
+		edict_t* Edict = nullptr;
+		Vector Mins = ZERO_VECTOR;
+		Vector Maxs = ZERO_VECTOR;
+		Vector Axis[3];
+	};
+
+	const std::vector<AIMovementStructureCollision>& AIGetMovementStructureCollisions()
+	{
+		static float LastCacheTime = -1.0f;
+		static std::vector<AIMovementStructureCollision> StructureCollisions;
+
+		if (!bStructureTraceListModified && LastCacheTime == gpGlobals->time) { return StructureCollisions; }
+
+		LastCacheTime = gpGlobals->time;
+		StructureCollisions.clear();
+
+		if (StructureCollisions.capacity() == 0) { StructureCollisions.reserve(64); }
+
+		for (auto& it : TeamAStructureMap)
+		{
+			const AvHAIBuildableStructure* Structure = &it.second;
+
+			if (!Structure || !Structure->IsValid()) { continue; }
+
+			edict_t* StructureEdict = Structure->Edict;
+
+			vec3_t StructureMins;
+			vec3_t StructureMaxs;
+
+			if (!UTIL_GetStructureCollisionSizeForUser3((AvHUser3)StructureEdict->v.iuser3, StructureMins, StructureMaxs)) { continue; }
+
+			AIMovementStructureCollision StructureCollision;
+			StructureCollision.Edict = StructureEdict;
+			StructureCollision.Mins = Vector(StructureMins);
+			StructureCollision.Maxs = Vector(StructureMaxs);
+
+			UTIL_AnglesToVector(StructureEdict->v.angles, &StructureCollision.Axis[0], &StructureCollision.Axis[1], &StructureCollision.Axis[2]);
+			StructureCollision.Axis[1] = StructureCollision.Axis[1] * -1.0f;
+
+			StructureCollisions.push_back(StructureCollision);
+		}
+
+		for (auto& it : TeamBStructureMap)
+		{
+			const AvHAIBuildableStructure* Structure = &it.second;
+
+			if (!Structure || !Structure->IsValid()) { continue; }
+
+			edict_t* StructureEdict = Structure->Edict;
+
+			vec3_t StructureMins;
+			vec3_t StructureMaxs;
+
+			if (!UTIL_GetStructureCollisionSizeForUser3((AvHUser3)StructureEdict->v.iuser3, StructureMins, StructureMaxs)) { continue; }
+
+			AIMovementStructureCollision StructureCollision;
+			StructureCollision.Edict = StructureEdict;
+			StructureCollision.Mins = Vector(StructureMins);
+			StructureCollision.Maxs = Vector(StructureMaxs);
+
+			UTIL_AnglesToVector(StructureEdict->v.angles, &StructureCollision.Axis[0], &StructureCollision.Axis[1], &StructureCollision.Axis[2]);
+			StructureCollision.Axis[1] = StructureCollision.Axis[1] * -1.0f;
+
+			StructureCollisions.push_back(StructureCollision);
+		}
+
+		bStructureTraceListModified = false;
+
+		return StructureCollisions;
+	}
+
+	edict_t* AITraceHitsMovementStructure(const Vector StartTrace, const Vector EndTrace, const enum_hull Hull, const edict_t* IgnoreEdict, const edict_t* OnlyEdict = nullptr)
+	{
+		// Match NS_HullForBox: movement uses a cylindrical player radius, reduced
+		// to 80%, rather than the engine's rectangular head-hull extents.
+		const float HullOffset = (Hull == point_hull) ? 0.0f : 12.8f;
+
+		for (const AIMovementStructureCollision& StructureCollision : AIGetMovementStructureCollisions())
+		{
+			if (StructureCollision.Edict == IgnoreEdict || !UTIL_IsEdictActive(StructureCollision.Edict) || StructureCollision.Edict->v.solid == SOLID_NOT) { continue; }
+
+			// Don't check for collisions if we're on top of this structure! Hopefully stops the bot bouncing on top of it
+			if (UTIL_IsEdictActive(IgnoreEdict) && StructureCollision.Edict == IgnoreEdict->v.groundentity) { continue; }
+
+			if (OnlyEdict && StructureCollision.Edict != OnlyEdict) { continue; }
+
+			const Vector StartOffset = StartTrace - StructureCollision.Edict->v.origin;
+			const Vector EndOffset = EndTrace - StructureCollision.Edict->v.origin;
+
+			Vector LocalStart;
+			Vector LocalEnd;
+			Vector ExpandedMins = StructureCollision.Mins;
+			Vector ExpandedMaxs = StructureCollision.Maxs;
+
+			for (int i = 0; i < 3; ++i)
+			{
+				const Vector& Axis = StructureCollision.Axis[i];
+
+				LocalStart[i] = vDotProduct(StartOffset, Axis);
+				LocalEnd[i] = vDotProduct(EndOffset, Axis);
+				ExpandedMins[i] -= HullOffset;
+				ExpandedMaxs[i] += HullOffset;
+			}
+
+			if (vAISegmentIntersectsAABB(LocalStart, LocalEnd, ExpandedMins, ExpandedMaxs))
+			{
+				if (vPointOverlaps3D(LocalStart, ExpandedMins, ExpandedMaxs))
+				{
+					const Vector StructureCentre = StructureCollision.Edict->v.origin + ((StructureCollision.Edict->v.mins + StructureCollision.Edict->v.maxs) * 0.5f);
+
+					if (vDotProduct(EndTrace - StartTrace, StartTrace - StructureCentre) >= 0.0f) { continue; }
+				}
+
+				return StructureCollision.Edict;
+			}
+		}
+
+		return NULL;
+	}
+}
+
 bool AITAC_DoesStructureMatchFilter(const AvHAIBuildableStructure* Structure, const StructureSearchFilter* Filter, const Vector& SearchLocation)
 {
 	if (!Structure || !Structure->IsValid() || !Filter) { return false; }
@@ -1089,6 +1216,52 @@ void AITAC_RefreshBuildableStructures()
 		AITAC_UpdateBuildableStructure(theBaseEntity);
 	END_FOR_ALL_BASEENTITIES()
 
+	for (auto it = TeamAStructureMap.begin(); it != TeamAStructureMap.end();)
+	{
+		AvHAIBuildableStructure* Structure = &it->second;
+
+		if (!Structure)
+		{
+			it = TeamAStructureMap.erase(it);
+			bStructureTraceListModified = true;
+			continue;
+		}
+
+		if (Structure->LastSeen < StructureRefreshFrame)
+		{
+			AITAC_OnStructureDestroyed(Structure);
+			it = TeamAStructureMap.erase(it);
+			bStructureTraceListModified = true;
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	for (auto it = TeamBStructureMap.begin(); it != TeamBStructureMap.end();)
+	{
+		AvHAIBuildableStructure* Structure = &it->second;
+
+		if (!Structure)
+		{
+			it = TeamAStructureMap.erase(it);
+			bStructureTraceListModified = true;
+			continue;
+		}
+
+		if (Structure->LastSeen < StructureRefreshFrame)
+		{
+			AITAC_OnStructureDestroyed(Structure);
+			it = TeamAStructureMap.erase(it);
+			bStructureTraceListModified = true;
+		}
+		else
+		{
+			++it;
+		}
+	}
+
 	StructureRefreshFrame++;
 }
 
@@ -1397,6 +1570,8 @@ AvHAIBuildableStructure* AITAC_RegisterNewBuildableStructure(CBaseEntity* NewStr
 
 	AIBuildableStructureMap::iterator NewEntry = BuildingMap.insert(ExistingAIStructureIndex, pair<int, AvHAIBuildableStructure>(NewStructureIndex, NewStructureData));
 
+	bStructureTraceListModified = true;
+
 	return (NewEntry != BuildingMap.end())
 		? &NewEntry->second
 		: nullptr;
@@ -1436,6 +1611,55 @@ AvHAIDroppedItem* AITAC_RegisterNewDroppedItem(CBaseEntity* NewItem, EAIDeployab
 void AITAC_LinkStructureToPlayer(const AvHAIBuildableStructure* NewStructure)
 {
 
+}
+
+edict_t* AITAC_GetStructureBlockingTrace(const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict, const edict_t* OnlyEdict)
+{
+	// Match NS_HullForBox: movement uses a cylindrical player radius, reduced
+// to 80%, rather than the engine's rectangular head-hull extents.
+	const float HullOffset = (Hull == point_hull) ? 0.0f : 12.8f;
+
+	for (const AIMovementStructureCollision& StructureCollision : AIGetMovementStructureCollisions())
+	{
+		if (StructureCollision.Edict == IgnoreEdict || !UTIL_IsEdictActive(StructureCollision.Edict) || StructureCollision.Edict->v.solid == SOLID_NOT) { continue; }
+
+		// Don't check for collisions if we're on top of this structure! Hopefully stops the bot bouncing on top of it
+		if (UTIL_IsEdictActive(IgnoreEdict) && StructureCollision.Edict == IgnoreEdict->v.groundentity) { continue; }
+
+		if (OnlyEdict && StructureCollision.Edict != OnlyEdict) { continue; }
+
+		const Vector StartOffset = TraceFrom - StructureCollision.Edict->v.origin;
+		const Vector EndOffset = TraceTo - StructureCollision.Edict->v.origin;
+
+		Vector LocalStart;
+		Vector LocalEnd;
+		Vector ExpandedMins = StructureCollision.Mins;
+		Vector ExpandedMaxs = StructureCollision.Maxs;
+
+		for (int i = 0; i < 3; ++i)
+		{
+			const Vector& Axis = StructureCollision.Axis[i];
+
+			LocalStart[i] = vDotProduct(StartOffset, Axis);
+			LocalEnd[i] = vDotProduct(EndOffset, Axis);
+			ExpandedMins[i] -= HullOffset;
+			ExpandedMaxs[i] += HullOffset;
+		}
+
+		if (vAISegmentIntersectsAABB(LocalStart, LocalEnd, ExpandedMins, ExpandedMaxs))
+		{
+			if (vPointOverlaps3D(LocalStart, ExpandedMins, ExpandedMaxs))
+			{
+				const Vector StructureCentre = StructureCollision.Edict->v.origin + ((StructureCollision.Edict->v.mins + StructureCollision.Edict->v.maxs) * 0.5f);
+
+				if (vDotProduct(TraceTo - TraceFrom, TraceFrom - StructureCentre) >= 0.0f) { continue; }
+			}
+
+			return StructureCollision.Edict;
+		}
+	}
+
+	return NULL;
 }
 
 void AITAC_RefreshReachabilityForStructure(AvHAIBuildableStructure* Structure)
@@ -2320,8 +2544,8 @@ Vector UTIL_GetNextMinePosition(const AvHAIBuildableStructure* StructureToMine)
 	MineCheckProfile.Filters.addExcludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_JUMP));
 	MineCheckProfile.Filters.addExcludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_WELD));
 
-	Vector FwdVector = UTIL_GetForwardVector2D(StructureToMine->Edict->v.angles);
-	Vector RightVector = UTIL_GetVectorNormal2D(UTIL_GetCrossProduct(FwdVector, UP_VECTOR));
+	Vector FwdVector = vGetForwardVector2D(StructureToMine->Edict->v.angles);
+	Vector RightVector = vGetNormalized2D(vCrossProduct(FwdVector, UP_VECTOR));
 
 	bool bFwd = false;
 	bool bRight = false;
@@ -2339,10 +2563,10 @@ Vector UTIL_GetNextMinePosition(const AvHAIBuildableStructure* StructureToMine)
 	{
 		const AvHAIBuildableStructure* ThisMine = (*it);
 
-		Vector Dir = UTIL_GetVectorNormal2D(ThisMine->Location - StructureToMine->Location);
+		Vector Dir = vGetNormalized2D(ThisMine->Location - StructureToMine->Location);
 
-		const float ForwardDotProduct = UTIL_GetDotProduct2D(FwdVector, Dir);
-		const float SideDotProduct = UTIL_GetDotProduct2D(RightVector, Dir);
+		const float ForwardDotProduct = vDotProduct2D(FwdVector, Dir);
+		const float SideDotProduct = vDotProduct2D(RightVector, Dir);
 
 		if (ForwardDotProduct > 0.7f)
 		{
@@ -2671,9 +2895,9 @@ const vector<AvHAIResourceNode*> AITAC_GetAllResourceNodes()
 	return Results;
 }
 
-const vector<AvHAIHive*> AITAC_GetAllHives()
+const vector<const AvHAIHive*> AITAC_GetAllHives()
 {
-	vector<AvHAIHive*> Results;
+	vector<const AvHAIHive*> Results;
 
 	for (auto it = Hives.begin(); it != Hives.end(); it++)
 	{
@@ -2904,7 +3128,15 @@ void AvHAIHive::Update()
 	{
 		OnBuiltStatusChanged(PreviousStatus, Status);
 	}
+}
 
+Vector AvHAIHive::GetFloorLocation(EAINavProfileIndex NavProfile) const
+{
+	auto FoundFloorLocation = FloorLocations.find(NavProfile);
+
+	if (FoundFloorLocation == FloorLocations.end()) { return ZERO_VECTOR; }
+
+	return FoundFloorLocation->second;
 }
 
 void AvHAIHive::OnBuiltStatusChanged(const EAIHiveStatus OldStatus, const EAIHiveStatus NewStatus)

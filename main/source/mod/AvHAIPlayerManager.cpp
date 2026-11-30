@@ -468,7 +468,6 @@ void AIMGR_AddAIPlayerToTeam(int Team)
 		AvHAIPlayer NewAIPlayer;
 		NewAIPlayer.Player = theNewAIPlayer;
 		NewAIPlayer.Edict = BotEnt;
-		NewAIPlayer.Team = theNewAIPlayer->GetTeam();
 
 		const AvHAISkillLevel* BotSkillSettings = CONFIG_GetBotSkillLevel();
 

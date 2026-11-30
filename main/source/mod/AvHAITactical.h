@@ -244,8 +244,10 @@ struct AvHAIHive
 	void ClearNavInformation();
 	bool IsBuilt() const { return Status == EAIHiveStatus::HIVE_STATUS_BUILT; }
 	void OnBuiltStatusChanged(const EAIHiveStatus OldStatus, const EAIHiveStatus NewStatus);
+	Vector GetFloorLocation(EAINavProfileIndex NavProfile) const;
 };
 typedef unordered_map<const AvHAIHive*, EAIReachabilityFlags> AIHiveReachabilityMap;
+typedef vector<const AvHAIHive*> AIHiveList;
 
 // Any kind of pickup that has been dropped either by the commander or by a player
 struct AvHAIDroppedItem
@@ -369,6 +371,8 @@ void						AITAC_OnStructureBeginRecycling(AvHAIBuildableStructure* RecyclingStru
 void						AITAC_OnStructureDestroyed(AvHAIBuildableStructure* DestroyedStructure);
 void						AITAC_LinkStructureToPlayer(const AvHAIBuildableStructure* NewStructure);
 
+edict_t*					AITAC_GetStructureBlockingTrace(const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict = nullptr, const edict_t* OnlyEdict = nullptr);
+
 AvHAIDroppedItem*			AITAC_RegisterNewDroppedItem(CBaseEntity* NewItem, EAIDeployableItemType ItemType);
 
 
@@ -454,7 +458,7 @@ bool AITAC_PhaseGatesAvailable(const AvHTeamNumber Team);
 int AITAC_GetNumDeadPlayersOnTeam(const AvHTeamNumber Team);
 
 const vector<AvHAIResourceNode*> AITAC_GetAllResourceNodes();
-const vector<AvHAIHive*> AITAC_GetAllHives();
+const vector<const AvHAIHive*> AITAC_GetAllHives();
 const vector<AvHAIHive*> AITAC_GetAllTeamHives(AvHTeamNumber Team, bool bFullyBuiltOnly);
 
 bool AITAC_AnyPlayerOnTeamWithLOS(AvHTeamNumber Team, const Vector& Location, float SearchRadius);

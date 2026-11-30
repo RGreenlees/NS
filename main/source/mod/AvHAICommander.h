@@ -18,7 +18,7 @@ static const float MIN_COMMANDER_REMIND_TIME = 20.0f; // How frequently the comm
 AvHAIBuildableStructure* AICOMM_DeployStructure(AvHAIPlayer* pBot, const EAIStructureType StructureToDeploy, const Vector Location);
 bool AICOMM_DeployItem(AvHAIPlayer* pBot, EAIDeployableItemType ItemToDeploy, const Vector& Location);
 bool AICOMM_UpgradeStructure(AvHAIPlayer* pBot, const AvHAIBuildableStructure* StructureToUpgrade);
-bool AICOMM_ResearchTech(AvHAIPlayer* pBot, const AvHAIBuildableStructure* StructureToResearch, AvHMessageID Research);
+bool AICOMM_ResearchTech(AvHAIPlayer* AIPlayer, const AvHAIBuildableStructure* StructureToResearch, AvHMessageID Research);
 bool AICOMM_RecycleStructure(AvHAIPlayer* pBot, const AvHAIBuildableStructure* StructureToRecycle);
 
 bool AICOMM_IssueMovementOrder(AvHAIPlayer* pBot, AvHPlayer* Recipient, const Vector MoveLocation);

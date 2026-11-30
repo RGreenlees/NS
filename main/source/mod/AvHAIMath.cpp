@@ -35,19 +35,19 @@ bool isFloat(const char* line)
 }
 
 // Returns the normalized surface normal of a triangle defined by v1,v2,v3. Assumes clockwise indices.
-Vector UTIL_GetSurfaceNormal(const Vector v1, const Vector v2, const Vector v3)
+Vector vSurfaceNormal(const Vector v1, const Vector v2, const Vector v3)
 {
 
 	Vector normal(((v2.y - v1.y) * (v3.z - v1.z)) - ((v2.z - v1.z) * (v3.y - v1.y)),
 		((v2.z - v1.z) * (v3.x - v1.x)) - ((v2.x - v1.x) * (v3.z - v1.z)),
 		((v2.x - v1.x) * (v3.y - v1.y)) - ((v2.y - v1.y) * (v3.x - v1.x)));
 
-	UTIL_NormalizeVector(&normal);
+	vNormalizeVector(&normal);
 
 	return normal;
 }
 
-float UTIL_GetWalkableSlopeAngle(const Vector v1)
+float vWalkableSlopeAngle(const Vector v1)
 {
 	const Vector Normalizedv1 = v1.Normalize();
 
@@ -193,19 +193,19 @@ float vDistanceFromLine2DSq(const Vector lineFrom, const Vector lineTo, const Ve
 
 Vector vClosestPointOnInfiniteLine3D(const Vector PointOnLine, const Vector NormalisedLineDir, const Vector TestPoint)
 {
-	Vector DirectionToPoint = UTIL_GetVectorNormal(PointOnLine - TestPoint);
+	Vector DirectionToPoint = vGetNormalized(PointOnLine - TestPoint);
 
-	float DirectionDot = UTIL_GetDotProduct(DirectionToPoint, NormalisedLineDir);
+	float DirectionDot = vDotProduct(DirectionToPoint, NormalisedLineDir);
 
 	return TestPoint + (NormalisedLineDir * DirectionDot);
 }
 
 Vector vClosestPointOnInfiniteLine2D(const Vector PointOnLine, const Vector NormalisedLineDir, const Vector TestPoint)
 {
-	const Vector NormalisedLineDir2D = UTIL_GetVectorNormal2D(NormalisedLineDir);
-	const Vector DirectionToPoint = UTIL_GetVectorNormal2D(PointOnLine - TestPoint);
+	const Vector NormalisedLineDir2D = vGetNormalized2D(NormalisedLineDir);
+	const Vector DirectionToPoint = vGetNormalized2D(PointOnLine - TestPoint);
 
-	float DirectionDot = UTIL_GetDotProduct2D(DirectionToPoint, NormalisedLineDir2D);
+	float DirectionDot = vDotProduct2D(DirectionToPoint, NormalisedLineDir2D);
 
 	return TestPoint + (NormalisedLineDir * DirectionDot);
 }
@@ -228,10 +228,10 @@ int vPointOnLine(const Vector lineFrom, const Vector lineTo, const Vector point)
 Vector vClosestPointOnLine(const Vector lineFrom, const Vector lineTo, const Vector point)
 {
 	Vector vVector1 = point - lineFrom;
-	Vector vVector2 = UTIL_GetVectorNormal(lineTo - lineFrom);
+	Vector vVector2 = vGetNormalized(lineTo - lineFrom);
 
 	float d = vDist3D(lineFrom, lineTo);
-	float t = UTIL_GetDotProduct(vVector2, vVector1);
+	float t = vDotProduct(vVector2, vVector1);
 
 	if (t <= 0)
 		return lineFrom;
@@ -254,10 +254,10 @@ Vector vClosestPointOnLine2D(const Vector lineFrom, const Vector lineTo, const V
 	Vector point2D = Vector(point.x, point.y, 0.0f);
 
 	Vector vVector1 = point2D - lineFrom2D;
-	Vector vVector2 = UTIL_GetVectorNormal2D(lineTo2D - lineFrom2D);
+	Vector vVector2 = vGetNormalized2D(lineTo2D - lineFrom2D);
 
 	float d = vDist2D(lineFrom2D, lineTo2D);
-	float t = UTIL_GetDotProduct2D(vVector2, vVector1);
+	float t = vDotProduct2D(vVector2, vVector1);
 
 	if (t <= 0)
 		return lineFrom2D;
@@ -273,7 +273,7 @@ Vector vClosestPointOnLine2D(const Vector lineFrom, const Vector lineTo, const V
 }
 
 // Normalizes the supplied vector, overwriting it with the normalized value in the process
-void UTIL_NormalizeVector(Vector* vec)
+void vNormalizeVector(Vector* vec)
 {
 	if (!vec || vIsZero(*vec))
 	{
@@ -289,7 +289,7 @@ void UTIL_NormalizeVector(Vector* vec)
 	vec->z *= div;
 }
 
-void UTIL_NormalizeVector2D(Vector* vec)
+void vNormalizeVector2D(Vector* vec)
 {
 	float len = sqrt((vec->x * vec->x) + (vec->y * vec->y));
 
@@ -301,13 +301,13 @@ void UTIL_NormalizeVector2D(Vector* vec)
 }
 
 // Returns a normalized copy of the supplied Vector. Original value is unmodified
-Vector UTIL_GetVectorNormal(const Vector vec)
+Vector vGetNormalized(const Vector vec)
 {
 	return vec.Normalize();
 }
 
 // Returns a 2D (Z axis is 0) normalized copy of the supplied Vector. Original value is unmodified
-Vector UTIL_GetVectorNormal2D(const Vector vec)
+Vector vGetNormalized2D(const Vector vec)
 {
 	if (vec.x == 0.0f && vec.y == 0.0f) { return ZERO_VECTOR; }
 
@@ -324,7 +324,7 @@ Vector UTIL_GetVectorNormal2D(const Vector vec)
 }
 
 // Returns the cross product of v1 and v2.
-Vector UTIL_GetCrossProduct(const Vector v1, const Vector v2)
+Vector vCrossProduct(const Vector v1, const Vector v2)
 {
 	Vector result;
 
@@ -456,19 +456,19 @@ bool fNearlyEqual(const float f1, const float f2)
 
 
 // Returns the dot product of two vectors (1.0f if both vectors pointing exactly the same direction, -1.0f if opposites, 0.0f if perpendicular)
-//float UTIL_GetDotProduct(const Vector v1, const Vector v2)
+//float vDotProduct(const Vector v1, const Vector v2)
 //{
 //	return ((v1.x * v2.x) + (v1.y * v2.y) + (v1.z * v2.z));
 //}
 
 // Returns the 2D dot product (Z axis ignored) of two vectors (1.0f if both vectors pointing exactly the same direction, -1.0f if opposites, 0.0f if perpendicular)
-float UTIL_GetDotProduct2D(const Vector v1, const Vector v2)
+float vDotProduct2D(const Vector v1, const Vector v2)
 {
 	return ((v1.x * v2.x) + (v1.y * v2.y));
 }
 
 // Returns a random point along the circumference of a circle defined with the supplied origin and radius
-Vector UTIL_RandomPointOnCircle(const Vector origin, const float radius)
+Vector vRandomPointOnCircle(const Vector origin, const float radius)
 {
 	Vector result;
 
@@ -483,7 +483,7 @@ Vector UTIL_RandomPointOnCircle(const Vector origin, const float radius)
 }
 
 // For given plane, determine if the given point sits within the plane or not
-bool UTIL_PointInsidePlane(const AvHBotViewFrustumPlane* plane, const Vector point)
+bool vPointInsidePlane(const AvHBotViewFrustumPlane* plane, const Vector point)
 {
 	float distance = plane->d + (plane->normal.x * point.x + plane->normal.y * point.y + plane->normal.z * point.z);
 	return distance >= 0.0f;
@@ -497,12 +497,12 @@ bool UTIL_CylinderInsidePlane(const AvHBotViewFrustumPlane* plane, const Vector 
 	Vector topPoint = centre + Vector(0.0f, 0.0f, height * 0.5f) + (testNormal * radius);
 	Vector bottomPoint = centre - Vector(0.0f, 0.0f, height * 0.5f) + (testNormal * radius);
 
-	return (UTIL_PointInsidePlane(plane, topPoint) || UTIL_PointInsidePlane(plane, bottomPoint));
+	return (vPointInsidePlane(plane, topPoint) || vPointInsidePlane(plane, bottomPoint));
 }
 
 void UTIL_SetFrustumPlane(AvHBotViewFrustumPlane* plane, Vector v1, Vector v2, Vector v3)
 {
-	Vector normal = UTIL_GetSurfaceNormal(v1, v2, v3);
+	Vector normal = vSurfaceNormal(v1, v2, v3);
 
 	plane->normal.x = normal.x;
 	plane->normal.y = normal.y;
@@ -617,7 +617,7 @@ Vector vGetLaunchAngleForProjectile(Vector LaunchPoint, Vector TargetPoint, cons
 	double unit_vector_z = sin(launch_angle);
 
 	Vector LaunchVector = Vector(unit_vector_x, unit_vector_y, unit_vector_z);
-	return UTIL_GetVectorNormal(LaunchVector);
+	return vGetNormalized(LaunchVector);
 }
 
 void UTIL_AnglesToVector(const Vector angles, Vector* fwd, Vector* right, Vector* up)
@@ -625,7 +625,7 @@ void UTIL_AnglesToVector(const Vector angles, Vector* fwd, Vector* right, Vector
 	g_engfuncs.pfnAngleVectors(angles, (float*)fwd, (float*)right, (float*)up);
 }
 
-float UTIL_WrapAngle(float angle)
+float fWrapAngle(float angle)
 {
 	// check for wraparound of angle
 	if (angle > 180)
@@ -636,7 +636,7 @@ float UTIL_WrapAngle(float angle)
 	return (angle);
 }
 
-Vector UTIL_WrapAngles(Vector angles)
+Vector vWrapAngles(Vector angles)
 {
 	// check for wraparound of angles
 	if (angles.x > 180)
@@ -660,47 +660,6 @@ Vector UTIL_WrapAngles(Vector angles)
 float signf(float input)
 {
 	return (input == 0.0f) ? 0.0f : ((input > 0.0f) ? 1.0f : -1.0f);
-}
-
-Vector ViewInterpTo(const Vector CurrentViewAngles, const Vector& TargetDirection, const float DeltaTime, const float InterpSpeed)
-{
-	if (DeltaTime == 0.f)
-	{
-		return CurrentViewAngles;
-	}
-
-	// If no interp speed, jump to target value
-	if (InterpSpeed <= 0.f)
-	{
-		return UTIL_VecToAngles(TargetDirection);
-	}
-
-	Vector TargetAngles = UTIL_VecToAngles(TargetDirection);
-
-	const float DeltaInterpSpeed = InterpSpeed * DeltaTime;
-
-	const Vector Delta = UTIL_GetVectorNormal(TargetAngles - CurrentViewAngles);
-
-	// If steps are too small, just return Target and assume we have reached our destination.
-	if (vEquals(CurrentViewAngles, TargetAngles))
-	{
-		return TargetAngles;
-	}
-
-	// Delta Move, Clamp so we do not over shoot.
-	const Vector DeltaMove = Delta * clampf(DeltaInterpSpeed, 0.f, 1.f);
-	Vector NewAngle = (CurrentViewAngles + DeltaMove);
-
-	if (NewAngle.y > 180)
-		NewAngle.y -= 360;
-
-	// Paulo-La-Frite - START bot aiming bug fix
-	if (NewAngle.x > 180)
-		NewAngle.x -= 360;
-
-	NewAngle.z = 0.0f;
-
-	return NewAngle;
 }
 
 float fInterpTo(float start, float end, float DeltaTime, float InterpSpeed)
@@ -761,44 +720,16 @@ bool randbool()
 	return (rand() & 1);
 }
 
-Vector random_unit_vector_within_cone(const Vector Direction, double cone_half_angle)
+Vector vRandomUnitVectorInCone(const Vector ConeDirection, const float HalfAngleRadians)
 {
-	Vector Result = ZERO_VECTOR;
-
-	double u = ((double)rand() / RAND_MAX) * 2 - 1; // random number in [-1, 1]
-	double phi = ((double)rand() / RAND_MAX) * 2 * M_PI; // random number in [0, 2*pi]
-	double r = sqrt(1 - u * u);
-	double x = r * cos(phi);
-	double y = r * sin(phi);
-	double z = u;
-
-	// Rotate the random point to the cone direction using a quaternion.
-	// First, compute the quaternion that rotates the z-axis to the cone direction.
-	double cos_half_angle = cos(cone_half_angle / 2);
-	double sin_half_angle = sin(cone_half_angle / 2);
-	double qx = Direction.x * sin_half_angle;
-	double qy = Direction.y * sin_half_angle;
-	double qz = Direction.z * sin_half_angle;
-	double qw = cos_half_angle;
-	// Then, apply the quaternion rotation to the random point.
-	double t = qw * z - qx * x - qy * y - qz * z;
-	Result.x = qx * z + qw * x - qz * y + qy * t;
-	Result.y = qy * z + qz * x + qw * y - qx * t;
-	Result.z = qz * z - qy * x + qx * y + qw * t;
-
-	return UTIL_GetVectorNormal(Result);
-}
-
-Vector UTIL_GetRandomUnitVectorInCone(const Vector ConeDirection, const float HalfAngleRadians)
-{
-	Vector P = UTIL_GetVectorNormal(UTIL_GetCrossProduct(ConeDirection, UP_VECTOR));
-	Vector Q = UTIL_GetVectorNormal(UTIL_GetCrossProduct(ConeDirection, P));
+	Vector P = vGetNormalized(vCrossProduct(ConeDirection, UP_VECTOR));
+	Vector Q = vGetNormalized(vCrossProduct(ConeDirection, P));
 
 	float RMax = tanf(HalfAngleRadians);
 	float Theta = frandrange(0.0f, 2.0f) * MATH_PI;
 	float u = frandrange(cos(HalfAngleRadians), 1.0f);
 	float r = RMax * sqrt(1.0f - sqrf(u));
-	return UTIL_GetVectorNormal((r * (P * cos(Theta) + Q * sin(Theta))));
+	return vGetNormalized((r * (P * cos(Theta) + Q * sin(Theta))));
 }
 
 float fDegreesToRadians(const float Degrees)
@@ -806,7 +737,7 @@ float fDegreesToRadians(const float Degrees)
 	return Degrees * DEGREES_RADIANS_CONV;
 }
 
-Vector UTIL_GetForwardVector(const Vector angles)
+Vector vGetForwardVector(const Vector angles)
 {
 	Vector fwd, right, up;
 
@@ -814,12 +745,12 @@ Vector UTIL_GetForwardVector(const Vector angles)
 	return fwd;
 }
 
-Vector UTIL_GetForwardVector2D(const Vector angles)
+Vector vGetForwardVector2D(const Vector angles)
 {
 	Vector fwd, right, up;
 
 	UTIL_AnglesToVector(angles, &fwd, &right, &up);
-	return UTIL_GetVectorNormal2D(fwd);
+	return vGetNormalized2D(fwd);
 }
 
 Vector UTIL_GetAimLocationToLeadTarget(const Vector ShooterLocation, const Vector TargetLocation, const Vector TargetVelocity, const float ProjectileVelocity)
@@ -828,12 +759,12 @@ Vector UTIL_GetAimLocationToLeadTarget(const Vector ShooterLocation, const Vecto
 	if (ProjectileVelocity == 0.0f) { return TargetLocation; }
 
 	const Vector ToTarget = TargetLocation - ShooterLocation;
-	const float TargetDistanceSq = UTIL_GetDotProduct(ToTarget, ToTarget);
+	const float TargetDistanceSq = vDotProduct(ToTarget, ToTarget);
 
 	if (TargetDistanceSq < 0.0001f) { return TargetLocation; }
 
-	const float A = UTIL_GetDotProduct(TargetVelocity, TargetVelocity) - (ProjectileVelocity * ProjectileVelocity);
-	const float B = 2.0f * UTIL_GetDotProduct(TargetVelocity, ToTarget);
+	const float A = vDotProduct(TargetVelocity, TargetVelocity) - (ProjectileVelocity * ProjectileVelocity);
+	const float B = 2.0f * vDotProduct(TargetVelocity, ToTarget);
 	const float C = TargetDistanceSq;
 
 	const float Epsilon = 0.0001f;
@@ -903,7 +834,7 @@ Vector vProjectOnPlane(const Vector& Direction, const Vector& SurfaceNormal)
 {
 	if (vIsZero(Direction) || vIsZero(SurfaceNormal)) { return Direction; }
 
-	const float NormalComponent = UTIL_GetDotProduct(Direction, SurfaceNormal);
+	const float NormalComponent = vDotProduct(Direction, SurfaceNormal);
 
 	Vector Result = ZERO_VECTOR;
 
@@ -980,7 +911,7 @@ bool vLineIntersectsAABB(Vector lineStart, Vector lineEnd, Vector BoxMinPosition
 {
 	if (vPointOverlaps3D(lineStart, BoxMinPosition, BoxMaxPosition) || vPointOverlaps3D(lineEnd, BoxMinPosition, BoxMaxPosition)) { return true; }
 
-	Vector RayDir = UTIL_GetVectorNormal(lineEnd - lineStart);
+	Vector RayDir = vGetNormalized(lineEnd - lineStart);
 	float LineLength = vDist3D(lineStart, lineEnd);
 	Vector dirfrac;
 
@@ -1066,6 +997,41 @@ Vector vClampPointToAABBEdge(const Vector Point, const Vector bbMin, const Vecto
 	Result.z = (Point.z < bbCentre.z) ? bbMin.z : bbMax.z;
 
 	return Result;
+}
+
+bool vAISegmentIntersectsAABB(const Vector Start, const Vector End, const Vector Mins, const Vector Maxs, float* ExitFraction)
+{
+	const Vector Direction = End - Start;
+	float MinFraction = 0.0f;
+	float MaxFraction = 1.0f;
+
+	for (int i = 0; i < 3; ++i)
+	{
+		if (fabsf(Direction[i]) < 0.0001f)
+		{
+			if (Start[i] < Mins[i] || Start[i] > Maxs[i]) { return false; }
+			continue;
+		}
+
+		float NearFraction = (Mins[i] - Start[i]) / Direction[i];
+		float FarFraction = (Maxs[i] - Start[i]) / Direction[i];
+
+		if (NearFraction > FarFraction)
+		{
+			const float SwapFraction = NearFraction;
+			NearFraction = FarFraction;
+			FarFraction = SwapFraction;
+		}
+
+		MinFraction = max(MinFraction, NearFraction);
+		MaxFraction = min(MaxFraction, FarFraction);
+
+		if (MinFraction > MaxFraction) { return false; }
+	}
+
+	if (ExitFraction) { *ExitFraction = MaxFraction; }
+
+	return true;
 }
 
 Vector vClampPointToAABBEdge2D(const Vector Point, const Vector bbMin, const Vector bbMax)

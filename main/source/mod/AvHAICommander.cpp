@@ -80,7 +80,7 @@ bool AICOMM_DeployItem(AvHAIPlayer* pBot, EAIDeployableItemType ItemToDeploy, co
 	return true;
 }
 
-bool AICOMM_ResearchTech(AvHAIPlayer* pBot, const AvHAIBuildableStructure* StructureToResearch, AvHMessageID Research)
+bool AICOMM_ResearchTech(AvHAIPlayer* AIPlayer, const AvHAIBuildableStructure* StructureToResearch, AvHMessageID Research)
 {
 	if (!StructureToResearch || !StructureToResearch->IsValid()) { return false; }
 
@@ -97,7 +97,7 @@ bool AICOMM_ResearchTech(AvHAIPlayer* pBot, const AvHAIBuildableStructure* Struc
 
 	if (!BuildableRef->GetIsTechnologyAvailable(Research)) { return false; }
 
-	AvHTeam* CommanderTeamRef = AIMGR_GetTeamRef(pBot->Player->GetTeam());
+	AvHTeam* CommanderTeamRef = AIMGR_GetTeamRef(AIPlayer->Player->GetTeam());
 
 	if (!CommanderTeamRef) { return false; }
 
@@ -109,12 +109,12 @@ bool AICOMM_ResearchTech(AvHAIPlayer* pBot, const AvHAIBuildableStructure* Struc
 
 	theResearchManager.GetResearchInfo(Research, theIsResearchable, theResearchCost, theResearchTime);
 
-	if (pBot->Player->GetResources() < theResearchCost) { return false; }
+	if (AIPlayer->Player->GetResources() < theResearchCost) { return false; }
 
-	pBot->Player->SetSelection(StructureIndex, true);
+	AIPlayer->Player->SetSelection(StructureIndex, true);
 
-	pBot->NextFrameMovementInput.Button |= IN_ATTACK2;
-	pBot->NextFrameMovementInput.Impulse = Research;
+	AIPlayer->ButtonInputs |= IN_ATTACK2;
+	AIPlayer->Impulse = Research;
 
 	return true;
 }
