@@ -1,6 +1,15 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAISoundQueue.h
+//
+// Handles the bot's hearing logic, including detecting new sounds and processing them for AI decision-making
+//
+
+#pragma once
+
 #ifndef AVH_AI_SOUND_QUEUE
 #define AVH_AI_SOUND_QUEUE
-
 
 #include <vector>
 

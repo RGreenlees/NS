@@ -1,12 +1,13 @@
 //
 // EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
 //
-// bot_navigation.h
+// AvHAICommander.h
 //
-// Handles all bot path finding and movement
+// Handles the AI commander's logic, including issuing orders and managing build/research priorities
 //
 
 #pragma once
+
 #ifndef AVH_AI_COMMANDER_H
 #define AVH_AI_COMMANDER_H
 

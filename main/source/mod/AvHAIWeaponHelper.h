@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIWeaponHelper.h
+//
+// Helper functions for managing and querying the bot's current arsenal of weapons, including ammo counts, weapon selection, and weapon properties
+//
+
 #pragma once
 
 #ifndef AVH_AI_WEAPON_HELPER_H

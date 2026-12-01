@@ -3,10 +3,11 @@
 //
 // AvHAIMapData.h
 //
-// Handles all dynamic map data that impacts bot navigation and movement
+// Handles all dynamic map entities that impact bot navigation and movement (e.g doors, platforms, triggers, etc.)
 //
 
 #pragma once
+
 #ifndef AVH_AI_MAP_DATA_H
 #define AVH_AI_MAP_DATA_H
 

@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIHelper.h
+//
+// Miscellaneous helper functions for the bot, including trace helpers, localization, and other utility functions
+//
+
 #pragma once
 
 #ifndef AVH_AI_HELPER_H

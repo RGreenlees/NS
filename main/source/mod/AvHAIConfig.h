@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIConfig.h
+//
+// Handles the parsing and management of the bot's configuration settings in nsbots.ini
+//
+
 #pragma once
 
 #ifndef AVH_AI_CONFIG_H

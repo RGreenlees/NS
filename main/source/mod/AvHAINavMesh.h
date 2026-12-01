@@ -7,6 +7,7 @@
 //
 
 #pragma once
+
 #ifndef AVH_AI_NAVMESH_H
 #define AVH_AI_NAVMESH_H
 

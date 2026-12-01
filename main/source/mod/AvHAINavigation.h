@@ -3,10 +3,11 @@
 //
 // AvHAINavigation.h
 //
-// Handles all bot path finding and movement
+// Handles general navigation logic for finding paths, steering adjustments and nav mesh queries
 //
 
 #pragma once
+
 #ifndef AVH_AI_NAVIGATION_H
 #define AVH_AI_NAVIGATION_H
 

@@ -27,7 +27,7 @@ uint32_t NextDynamicObjectIndex = 1;
 extern uint32_t CurrentNavMeshGeneration;
 
 static const int DOOR_START_OPEN = 1;
-static const int DOOR_USE_ONLY = 256; // Flag used by GoldSrc to determine if a door entity can only be used to open (i.e. can't be triggered)
+static const int DOOR_USE_ONLY = 256; // Flag used by GoldSrc to determine if a door entity can only be used to open (i.e. can't be remotely triggered)
 static const int SF_BUTTON_TOGGLE = 32;	// button stays pushed until reactivated
 static const int SF_PLAT_TRIGGER_ONLY = 1;
 
@@ -357,7 +357,7 @@ bool AIMAP_PopulateDynamicPlatObject(edict_t* PlatObject)
 	NewObject.StopPoints.push_back(FirstStop);
 
 	DynamicMapObjectStop SecondStop;
-	SecondStop.StopLocation = (bZeroOrigin) ? PlatformCentre + Vector(0.0f, 0.0f, PlatRef->m_flHeight) : PlatRef->m_vecPosition2;
+	SecondStop.StopLocation = (bZeroOrigin) ? PlatformCentre + PlatRef->m_vecPosition2 : PlatRef->m_vecPosition2;
 	SecondStop.WaitTime = 3.0f;
 	SecondStop.bWaitForRetrigger = (NewObject.Edict->v.spawnflags & SF_PLAT_TRIGGER_ONLY);
 
@@ -782,22 +782,54 @@ void AIMAP_UpdateDynamicPlatformObject(DynamicMapObject* PlatformObject)
 
 	if (PlatCurrentState == TS_GOING_UP || PlatCurrentState == TS_GOING_DOWN)
 	{
+		if (PlatformObject->State != EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		{
+			CBaseToggle* BaseToggle = dynamic_cast<CBaseToggle*>(PlatformObject->ObjectRef);
+
+			if (BaseToggle)
+			{
+				const Vector FinalDestination = BaseToggle->m_vecFinalDest;
+
+				for (int32 StopIndex = 0; StopIndex < PlatformObject->StopPoints.size(); StopIndex++)
+				{
+					const DynamicMapObjectStop* StopPoint = &PlatformObject->StopPoints[StopIndex];
+
+					if (vEquals(StopPoint->StopLocation, FinalDestination, 5.0f))
+					{
+						PlatformObject->NextStopIndex = StopIndex;
+						break;
+					}
+				}
+			}
+			PlatformObject->CurrentStop = nullptr;
+		}
+
 		AIMAP_SetDynamicObjectStatus(PlatformObject, EAIDynamicMapObjectState::OBJECTSTATE_MOVING);
 		return;
 	}
 
-	if (PlatCurrentState == TS_AT_TOP)
+	if (PlatCurrentState == TS_AT_TOP || PlatCurrentState == TS_AT_BOTTOM)
 	{
-		const EAIDynamicMapObjectState NewState = (PlatRef->pev->spawnflags & SF_PLAT_TOGGLE) ? EAIDynamicMapObjectState::OBJECTSTATE_IDLE : EAIDynamicMapObjectState::OBJECTSTATE_PREPARING;
+		if (PlatformObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		{
+			for (int32 StopIndex = 0; StopIndex < PlatformObject->StopPoints.size(); StopIndex++)
+			{
+				const DynamicMapObjectStop* StopPoint = &PlatformObject->StopPoints[StopIndex];
+
+				if (vEquals(StopPoint->StopLocation, UTIL_GetCentreOfEntity(PlatformObject->Edict), 5.0f))
+				{
+					PlatformObject->CurrentStop = &PlatformObject->StopPoints[StopIndex];
+					PlatformObject->NextStopIndex = (StopIndex + 1 < PlatformObject->StopPoints.size()) ? StopIndex + 1 : 0;
+					break;
+				}
+			}
+		}
+
+		const EAIDynamicMapObjectState NewState = (PlatCurrentState == TS_AT_BOTTOM || PlatRef->pev->spawnflags & SF_PLAT_TOGGLE)
+			? EAIDynamicMapObjectState::OBJECTSTATE_IDLE
+			: EAIDynamicMapObjectState::OBJECTSTATE_PREPARING;
+
 		AIMAP_SetDynamicObjectStatus(PlatformObject, NewState);
-
-		return;
-	}
-
-	if (PlatCurrentState == TS_AT_BOTTOM)
-	{
-		AIMAP_SetDynamicObjectStatus(PlatformObject, EAIDynamicMapObjectState::OBJECTSTATE_IDLE);
-		return;
 	}
 }
 
@@ -934,15 +966,15 @@ void AIMAP_UpdateDynamicDoorObject(DynamicMapObject* DoorObject)
 			if (vEquals(StopPoint->StopLocation, UTIL_GetCentreOfEntity(DoorObject->Edict), 5.0f))
 			{
 				DoorObject->CurrentStop = &DoorObject->StopPoints[StopIndex];
+				DoorObject->NextStopIndex = StopIndex + 1;
+
+				if (DoorObject->NextStopIndex >= DoorObject->StopPoints.size())
+				{
+					DoorObject->NextStopIndex = 0;
+				}
+
 				break;
 			}
-		}
-
-		DoorObject->NextStopIndex++;
-
-		if (DoorObject->NextStopIndex >= DoorObject->StopPoints.size())
-		{
-			DoorObject->NextStopIndex = 0;
 		}
 	}
 

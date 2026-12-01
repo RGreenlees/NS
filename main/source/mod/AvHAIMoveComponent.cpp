@@ -1765,7 +1765,7 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 
 	if (!AIMAP_PlatformNeedsActivating(ActiveNavProfile, PlatformHandle, CurrentPathNode->FromLocation, CurrentPathNode->ToLocation))
 	{
-		if (AIMAP_CanBoardPlatform(ActiveNavProfile, Platform, CurrentPathNode->FromLocation, DesiredStartStop.StopLocation))
+		if (AIMAP_CanBoardPlatform(ActiveNavProfile, Platform, CurrentPathNode->FromNavMeshLocation, DesiredStartStop.StopLocation))
 		{
 			return NewBoardPlatformMove(Path, Platform->Edict);
 		}
@@ -1996,12 +1996,12 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 
 		if (IsPlayerInUseRange(Edict, Trigger->Edict))
 		{
+			NextFrameMovementInput.RequiredLookLocation = UTIL_GetCentreOfEntity(Trigger->Edict);
 			OwningAIPlayer->UseObject(Trigger->Edict, false);
 			return true;
 		}
 
 		NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(UTIL_GetCentreOfEntity(Trigger->Edict) - BotLocation);
-		NextFrameMovementInput.RequiredLookLocation = UTIL_GetCentreOfEntity(Trigger->Edict);
 
 		return true;
 	}
@@ -2678,6 +2678,158 @@ EAINavMoveResult AvHAIMoveComponent::ProgressObtainWeaponTask(AvHAIMoveTask* Mov
 	return FollowPath(&MoveTask->TaskPath);
 }
 
+EAIWeaponId AvHAIMoveComponent::GetMarineBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const
+{
+	if (!BreakTask || !BreakTask->IsValid()) { return EAIWeaponId::WEAPON_INVALID; }
+
+	if (!UTIL_IsEdictActive(BreakTask->TaskTarget)) { return EAIWeaponId::WEAPON_INVALID; }
+
+	const Vector EyePosition = OwningAIPlayer->GetEyePosition();
+	const Vector ClosestPointOnTarget = UTIL_GetClosestPointOnEntityToLocation(EyePosition, BreakTask->TaskTarget);
+
+	const float DistToTarget = vDist3DSq(EyePosition, ClosestPointOnTarget);
+	bool bCanMelee = DistToTarget <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_MARINE_KNIFE));
+
+	if (bCanMelee)
+	{
+		return EAIWeaponId::WEAPON_MARINE_KNIFE;
+	}
+
+	// Check if we can ever melee the target, to see if our path will get us close enough.
+	if (BreakTask->HasPath())
+	{
+		const Vector ClosestPoint = BreakTask->TaskPath.GetFinalDestination() + OwningAIPlayer->Edict->v.view_ofs;
+
+		bCanMelee = vDist3DSq(ClosestPoint, ClosestPointOnTarget) <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_MARINE_KNIFE));
+	}
+
+	if (bCanMelee && DistToTarget < sqrf(UTIL_MetresToGoldSrcUnits(3.0f)))
+	{
+		return EAIWeaponId::WEAPON_MARINE_KNIFE;
+	}
+
+	const EAIWeaponId PrimaryWeapon = UTIL_GetPlayerPrimaryWeapon(OwningAIPlayer->Player);
+	const EAIWeaponId SecondaryWeapon = UTIL_GetPlayerSecondaryWeapon(OwningAIPlayer->Player);
+
+	if (PrimaryWeapon != EAIWeaponId::WEAPON_MARINE_GL && UTIL_GetPlayerPrimaryWeaponClipAmmo(OwningAIPlayer->Player) > 0)
+	{
+		return PrimaryWeapon;
+	}
+
+	return SecondaryWeapon;
+}
+
+EAIWeaponId AvHAIMoveComponent::GetSkulkBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const
+{
+	if (!BreakTask || !BreakTask->IsValid()) { return EAIWeaponId::WEAPON_INVALID; }
+
+	if (!UTIL_IsEdictActive(BreakTask->TaskTarget)) { return EAIWeaponId::WEAPON_INVALID; }
+
+	const Vector EyePosition = OwningAIPlayer->GetEyePosition();
+	const Vector ClosestPointOnTarget = UTIL_GetClosestPointOnEntityToLocation(EyePosition, BreakTask->TaskTarget);
+
+	const float DistToTarget = vDist3DSq(EyePosition, ClosestPointOnTarget);
+	bool bCanMelee = DistToTarget <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_SKULK_BITE));
+
+	if (bCanMelee)
+	{
+		return EAIWeaponId::WEAPON_SKULK_BITE;
+	}
+
+	// Check if we can ever melee the target, to see if our path will get us close enough.
+	if (BreakTask->HasPath())
+	{
+		const Vector ClosestPoint = BreakTask->TaskPath.GetFinalDestination() + OwningAIPlayer->Edict->v.view_ofs;
+
+		bCanMelee = vDist3DSq(ClosestPoint, ClosestPointOnTarget) <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_SKULK_BITE));
+	}
+
+	if (bCanMelee && DistToTarget < sqrf(UTIL_MetresToGoldSrcUnits(3.0f)))
+	{
+		return EAIWeaponId::WEAPON_SKULK_BITE;
+	}
+
+	if (BreakTask->TaskTarget->v.health < 50)
+	{
+		return EAIWeaponId::WEAPON_SKULK_PARASITE;
+	}
+
+	return (bCanMelee) ? EAIWeaponId::WEAPON_SKULK_BITE : EAIWeaponId::WEAPON_SKULK_PARASITE;
+}
+
+EAIWeaponId AvHAIMoveComponent::GetFadeBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const
+{
+	if (!BreakTask || !BreakTask->IsValid()) { return EAIWeaponId::WEAPON_INVALID; }
+
+	if (!UTIL_IsEdictActive(BreakTask->TaskTarget)) { return EAIWeaponId::WEAPON_INVALID; }
+
+	if (!OwningAIPlayer->HasWeapon(EAIWeaponId::WEAPON_FADE_ACIDROCKET))
+	{
+		return EAIWeaponId::WEAPON_FADE_SWIPE;
+	}
+
+	const Vector EyePosition = OwningAIPlayer->GetEyePosition();
+	const Vector ClosestPointOnTarget = UTIL_GetClosestPointOnEntityToLocation(EyePosition, BreakTask->TaskTarget);
+
+	const float DistToTarget = vDist3DSq(EyePosition, ClosestPointOnTarget);
+	bool bCanMelee = DistToTarget <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_FADE_SWIPE));
+
+	if (bCanMelee)
+	{
+		return EAIWeaponId::WEAPON_FADE_SWIPE;
+	}
+
+	// Check if we can ever melee the target, to see if our path will get us close enough.
+	if (BreakTask->HasPath())
+	{
+		const Vector ClosestPoint = BreakTask->TaskPath.GetFinalDestination() + OwningAIPlayer->Edict->v.view_ofs;
+
+		bCanMelee = vDist3DSq(ClosestPoint, ClosestPointOnTarget) <= sqrf(GetMaxIdealWeaponRange(EAIWeaponId::WEAPON_FADE_SWIPE));
+	}
+
+	if (bCanMelee && DistToTarget < sqrf(UTIL_MetresToGoldSrcUnits(3.0f)))
+	{
+		return EAIWeaponId::WEAPON_FADE_SWIPE;
+	}
+
+	return EAIWeaponId::WEAPON_FADE_ACIDROCKET;
+}
+
+EAIWeaponId AvHAIMoveComponent::GetBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const
+{
+	if (IsPlayerMarine(OwningAIPlayer->Edict))
+	{
+		return GetMarineBestWeaponForBreakTask(BreakTask);
+	}
+
+	if (IsPlayerSkulk(OwningAIPlayer->Edict))
+	{
+		return GetSkulkBestWeaponForBreakTask(BreakTask);
+	}
+
+	if (IsPlayerGorge(OwningAIPlayer->Edict))
+	{
+		return EAIWeaponId::WEAPON_GORGE_SPIT;
+	}
+
+	if (IsPlayerLerk(OwningAIPlayer->Edict))
+	{
+		return EAIWeaponId::WEAPON_LERK_BITE;
+	}
+
+	if (IsPlayerFade(OwningAIPlayer->Edict))
+	{
+		return GetFadeBestWeaponForBreakTask(BreakTask);
+	}
+
+	if (IsPlayerOnos(OwningAIPlayer->Edict))
+	{
+		return EAIWeaponId::WEAPON_ONOS_GORE;
+	}
+
+	return OwningAIPlayer->GetCurrentWeapon();
+}
+
 EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 {
 	if (!MoveTask || !MoveTask->IsValid()) { return EAINavMoveResult::NAV_MOVE_NOTASK; }
@@ -2686,9 +2838,9 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 	const NavAgentProfile* ActiveNavProfile = &NavProfile;
 
 	// TODO: Replace with a function to retrieve the most suitable weapon for the job
-	const EAIWeaponId CurrentWeapon = OwningAIPlayer->GetCurrentWeapon();
+	const EAIWeaponId DesiredWeapon = GetBestWeaponForBreakTask(MoveTask);
 
-	const EAIAttackResult AttackResult = OwningAIPlayer->PerformAttackLOSCheck(CurrentWeapon, MoveTask->TaskTarget);
+	const EAIAttackResult AttackResult = OwningAIPlayer->PerformAttackLOSCheck(DesiredWeapon, MoveTask->TaskTarget);
 
 	if (AttackResult != EAIAttackResult::ATTACK_SUCCESS)
 	{
@@ -2696,7 +2848,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 		{
 			const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-			const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(CurrentWeapon));
+			const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
 
 			if (!bSuccess)
 			{
@@ -2707,7 +2859,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 		return FollowPath(&MoveTask->TaskPath);
 	}
 
-	OwningAIPlayer->ShootTarget(MoveTask->TaskTarget, CurrentWeapon);
+	OwningAIPlayer->ShootTarget(MoveTask->TaskTarget, DesiredWeapon);
 
 	return EAINavMoveResult::NAV_MOVE_SUCCESS;
 }
@@ -3065,6 +3217,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 		}
 
 		edict_t* NonConstRef = INDEXENT(ENTINDEX(MoveTask->TaskTarget));
+		NextFrameMovementInput.RequiredLookLocation = UTIL_GetCentreOfEntity(MoveTask->TaskTarget);
 		OwningAIPlayer->UseObject(NonConstRef, false);
 
 		return EAINavMoveResult::NAV_MOVE_SUCCESS;

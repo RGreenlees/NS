@@ -24,7 +24,8 @@ extern cvar_t avh_botdebugmode;
 
 void AvHAIPlayer::Initialize()
 {
-	BotNavInfo.OwningAIPlayer = this;
+	MoveComponent.OwningAIPlayer = this;
+	ViewComponent.OwningAIPlayer = this;
 
 	bIsInitialized = true;
 }
@@ -105,14 +106,14 @@ float AvHAIPlayer::GetPlayerRadius() const
 
 bool AvHAIPlayer::HasLookTarget() const
 {
-	return !vIsZero(BotNavInfo.NextFrameMovementInput.RequiredLookLocation) && !vIsZero(ViewInfo.DesiredLookTarget);
+	return !vIsZero(MoveComponent.NextFrameMovementInput.RequiredLookLocation) && !vIsZero(ViewComponent.DesiredLookTarget);
 }
 
 Vector AvHAIPlayer::GetLookTarget() const
 {
-	return !vIsZero(BotNavInfo.NextFrameMovementInput.RequiredLookLocation)
-		? BotNavInfo.NextFrameMovementInput.RequiredLookLocation
-		: ViewInfo.DesiredLookTarget;
+	return !vIsZero(MoveComponent.NextFrameMovementInput.RequiredLookLocation)
+		? MoveComponent.NextFrameMovementInput.RequiredLookLocation
+		: ViewComponent.DesiredLookTarget;
 }
 
 float AvHAIPlayer::GetPlayerHeight() const
@@ -143,14 +144,14 @@ Vector AvHAIPlayer::GetEyePosition() const
 
 EAINavMoveResult AvHAIPlayer::MoveTo(const Vector& DesiredLocation)
 {
-	return BotNavInfo.MoveTo(DesiredLocation);
+	return MoveComponent.MoveTo(DesiredLocation);
 }
 
 void AvHAIPlayer::InterruptReload()
 {
 	if (IsPlayerReloading(Player))
 	{
-		BotNavInfo.NextFrameMovementInput.Button |= IN_ATTACK;
+		MoveComponent.NextFrameMovementInput.Button |= IN_ATTACK;
 	}
 }
 
@@ -158,17 +159,17 @@ void AvHAIPlayer::Jump(bool bDuckJump)
 {
 	if (IsOnGround() || IsOnLadder())
 	{
-		if (gpGlobals->time - BotNavInfo.LandedTime >= 0.2f)
+		if (gpGlobals->time - MoveComponent.LandedTime >= 0.2f)
 		{
-			BotNavInfo.NextFrameMovementInput.Button |= IN_JUMP;
-			BotNavInfo.bHasAttemptedJump = true;
+			MoveComponent.NextFrameMovementInput.Button |= IN_JUMP;
+			MoveComponent.bHasAttemptedJump = true;
 		}
 	}
 	else
 	{
 		if (bDuckJump)
 		{
-			BotNavInfo.NextFrameMovementInput.Button |= IN_DUCK;
+			MoveComponent.NextFrameMovementInput.Button |= IN_DUCK;
 		}
 	}
 }
@@ -247,16 +248,16 @@ void AvHAIPlayer::Think(float DeltaTime)
 {
 	if (IsOnGround() || IsOnLadder())
 	{
-		if (BotNavInfo.AirTime > 0.0f || BotNavInfo.bHasAttemptedJump)
+		if (MoveComponent.AirTime > 0.0f || MoveComponent.bHasAttemptedJump)
 		{
-			BotNavInfo.LandedTime = gpGlobals->time;
-			BotNavInfo.AirTime = 0.0f;
-			BotNavInfo.bHasAttemptedJump = false;
+			MoveComponent.LandedTime = gpGlobals->time;
+			MoveComponent.AirTime = 0.0f;
+			MoveComponent.bHasAttemptedJump = false;
 		}
 	}
 	else
 	{
-		BotNavInfo.AirTime += DeltaTime;
+		MoveComponent.AirTime += DeltaTime;
 	}
 
 	if (ShouldThink())
@@ -318,20 +319,13 @@ void AvHAIPlayer::StartThink(float DeltaTime)
 	CheckAndSendMessages();
 }
 
-void AvHAIPlayer::UpdateView(float DeltaTime)
-{
-	BotUpdateDesiredViewRotation();
-	InterpolateView(DeltaTime);
-	UpdateViewFrustum();
-}
-
 void AvHAIPlayer::EndThink(float DeltaTime)
 {
-	BotNavInfo.GenerateMovementInputs(Edict->v.v_angle, Edict->v.maxspeed);
+	MoveComponent.GenerateMovementInputs(Edict->v.v_angle, Edict->v.maxspeed);
 
-	const EAIWeaponId RequiredMovementWeapon = BotNavInfo.GetRequiredMoveWeapon();
-	const Vector MovementVelocityOverride = BotNavInfo.GetVelocityOverride();
-	const int MovementButtonInputs = BotNavInfo.GetMovementButtonInputs();
+	const EAIWeaponId RequiredMovementWeapon = MoveComponent.GetRequiredMoveWeapon();
+	const Vector MovementVelocityOverride = MoveComponent.GetVelocityOverride();
+	const int MovementButtonInputs = MoveComponent.GetMovementButtonInputs();
 
 	const EAIWeaponId NewSwitchWeapon = (RequiredMovementWeapon != EAIWeaponId::WEAPON_INVALID)
 		? RequiredMovementWeapon
@@ -342,7 +336,7 @@ void AvHAIPlayer::EndThink(float DeltaTime)
 		SwitchToWeapon(NewSwitchWeapon);
 	}
 
-	UpdateView(DeltaTime);
+	ViewComponent.UpdateView(DeltaTime);
 
 	// Thanks to The Storm (ePODBot) for this one, finally fixed the bot running speed!
 	int AdjustedTimeMS = (int)roundf((DeltaTime) * 1000.0f);
@@ -357,198 +351,40 @@ void AvHAIPlayer::EndThink(float DeltaTime)
 		Edict->v.velocity = MovementVelocityOverride;
 	}
 
-	const int ThisFrameButtonInput = ButtonInputs | BotNavInfo.GetMovementButtonInputs();
+	const int ThisFrameButtonInput = ButtonInputs | MoveComponent.GetMovementButtonInputs();
 
 	// Simulate PM_PlayerMove so client prediction and stuff can be executed correctly.
-	RUN_AI_MOVE(Edict, Edict->v.v_angle, BotNavInfo.GetForwardInputAxis(),
-		BotNavInfo.GetSideInputAxis(), BotNavInfo.GetVerticalInputAxis(), ThisFrameButtonInput, Impulse, (byte)AdjustedTimeMS);
+	RUN_AI_MOVE(Edict, Edict->v.v_angle, MoveComponent.GetForwardInputAxis(),
+		MoveComponent.GetSideInputAxis(), MoveComponent.GetVerticalInputAxis(), ThisFrameButtonInput, Impulse, (byte)AdjustedTimeMS);
 
-	BotNavInfo.ClearMovementInputs();
-	DesiredLookLocation = ZERO_VECTOR;
-	bSnapView = false;
-}
-
-void AvHAIPlayer::BotUpdateDesiredViewRotation()
-{
-	const bool bSnapView = ViewInfo.bSnapView || BotNavInfo.NextFrameMovementInput.bSnapView;
-
-	// If we are in the process of interpolating towards a current view target, don't interrupt and let it finish
-	if (!vIsZero(ViewInfo.InterpolatingViewTarget) && !bSnapView) { return; }
-
-	const Vector NewDesiredTargetView = GetLookTarget();
-
-	if (vIsZero(NewDesiredTargetView)) { return; }
-
-	const bool bIsMovementView = !vIsZero(BotNavInfo.NextFrameMovementInput.RequiredLookLocation);
-
-	ViewInfo.ViewInterpStartedTime = gpGlobals->time;
-
-	const Vector DesiredViewForwardVector = vGetNormalized(NewDesiredTargetView - GetEyePosition());
-
-	ViewInfo.InterpolatingViewTarget = UTIL_VecToAngles(DesiredViewForwardVector);
-
-	if (!vIsValid(ViewInfo.InterpolatingViewTarget))
-	{
-		ViewInfo.InterpolatingViewTarget = ZERO_VECTOR;
-	}
-
-	vClampViewAngles(ViewInfo.InterpolatingViewTarget);
-
-	if (bSnapView)
-	{
-		return;
-	}
-
-	Vector ViewDelta = ViewInfo.InterpolatingViewTarget - ViewInfo.CurrentInterpolatedView;
-
-	vClampViewAngles(ViewDelta);
-
-	float MaxViewDelta = fmaxf(fabsf(ViewDelta.y), fabsf(ViewDelta.x));
-
-	float motion_tracking_skill = (IsPlayerMarine(Edict)) ? BotSkillSettings.marine_bot_motion_tracking_skill : BotSkillSettings.alien_bot_motion_tracking_skill;
-	float bot_view_speed = (IsPlayerMarine(Edict)) ? BotSkillSettings.marine_bot_view_speed : BotSkillSettings.alien_bot_view_speed;
-	float bot_aim_skill = (IsPlayerMarine(Edict)) ? BotSkillSettings.marine_bot_aim_skill : BotSkillSettings.alien_bot_aim_skill;
-
-	ViewInfo.ViewInterpolationSpeed = (MaxViewDelta >= 45.0f)
-		? 350.0f
-		: (MaxViewDelta >= 25.0f) ? 175.0f
-			: (MaxViewDelta >= 5.0f) ? 50.0f : 35.0f;
-
-	ViewInfo.ViewInterpolationSpeed *= bot_view_speed;
-
-	// If this is not a look direction needed for movement, we can add some random offsets to make the bot's aim less perfect and more human-like
-	// We don't do this for movement-required look directions because it could cause the bot to miss jumps, wall-climbs, ladder climbs etc.
-	if (!bIsMovementView)
-	{
-		const float AimOffset = (MaxViewDelta >= 45.0f)
-			? frandrange(10.0f, 20.0f)
-			: (MaxViewDelta >= 25.0f)
-				? frandrange(5.0f, 10.0f)
-				: (MaxViewDelta >= 5.0f) ? frandrange(2.0f, 5.0f) : 0.0f;
-
-		const float xOffset = AimOffset * (randbool()) ? -1.0f : 1.0f;
-		const float yOffset = AimOffset * (randbool()) ? -1.0f : 1.0f;
-
-		ViewInfo.InterpolatingViewTarget.x += xOffset;
-		ViewInfo.InterpolatingViewTarget.y += yOffset;
-	}
-
-	// We once again clamp everything to valid values in case the offsets we applied above took us above that
-
-	vClampViewAngles(ViewInfo.InterpolatingViewTarget);
-}
-
-void AvHAIPlayer::InterpolateView(float DeltaTime)
-{
-	if (vIsZero(ViewInfo.InterpolatingViewTarget)) { return; }
-
-	const bool bSnapView = ViewInfo.bSnapView || BotNavInfo.NextFrameMovementInput.bSnapView;
-
-	if (bSnapView)
-	{
-		ViewInfo.CurrentInterpolatedView.x = ViewInfo.InterpolatingViewTarget.x;
-		ViewInfo.CurrentInterpolatedView.y = ViewInfo.InterpolatingViewTarget.y;
-
-		ViewInfo.InterpolatingViewTarget = ZERO_VECTOR;
-	}
-	else
-	{
-		Vector ViewDelta = ViewInfo.InterpolatingViewTarget - ViewInfo.CurrentInterpolatedView;
-
-		vClampViewAngles(ViewDelta);
-
-		ViewInfo.CurrentInterpolatedView.x = fInterpConstantTo(ViewInfo.CurrentInterpolatedView.x, ViewInfo.InterpolatingViewTarget.x, DeltaTime, ViewInfo.ViewInterpolationSpeed);
-		ViewInfo.CurrentInterpolatedView.y += fInterpConstantTo(0.0f, ViewDelta.y, DeltaTime, ViewInfo.ViewInterpolationSpeed);
-
-		vClampViewAngles(ViewInfo.CurrentInterpolatedView);
-
-		if (vEquals2D(ViewInfo.CurrentInterpolatedView, ViewInfo.InterpolatingViewTarget) || gpGlobals->time - ViewInfo.ViewInterpStartedTime > 2.0f)
-		{
-			ViewInfo.InterpolatingViewTarget = ZERO_VECTOR;
-		}
-	}
-
-	Edict->v.v_angle.x = ViewInfo.CurrentInterpolatedView.x;
-	Edict->v.v_angle.y = ViewInfo.CurrentInterpolatedView.y;
-
-	// set the body angles to point the gun correctly
-	Edict->v.angles.x = Edict->v.v_angle.x / 3;
-	Edict->v.angles.y = Edict->v.v_angle.y;
-	Edict->v.angles.z = 0;
-
-	// adjust the view angle pitch to aim correctly (MUST be after body v.angles stuff)
-	Edict->v.v_angle.x = -Edict->v.v_angle.x;
-	// Paulo-La-Frite - END
-
-	Edict->v.ideal_yaw = Edict->v.v_angle.y;
-
-	if (Edict->v.ideal_yaw > 180)
-		Edict->v.ideal_yaw -= 360;
-
-	if (Edict->v.ideal_yaw < -180)
-		Edict->v.ideal_yaw += 360;
+	MoveComponent.ClearMovementInputs();
+	ButtonInputs = 0;
+	Impulse = MESSAGE_NULL;
+	RequiredCombatWeapon = EAIWeaponId::WEAPON_INVALID;
 }
 
 void AvHAIPlayer::LookAt(const Vector& LocationTarget, bool bSnapView)
 {
-	ViewInfo.DesiredLookTarget = LocationTarget;
-	ViewInfo.bSnapView = bSnapView;
+	ViewComponent.DesiredLookTarget = LocationTarget;
+	ViewComponent.bSnapView = bSnapView;
 }
 
 void AvHAIPlayer::LookAt(const edict_t* Target, bool bSnapView)
 {
 	if (FNullEnt(Target)) { return; }
 
-	ViewInfo.DesiredLookTarget = UTIL_GetCentreOfEntity(Target);
-	ViewInfo.bSnapView = bSnapView;
-}
-
-void AvHAIPlayer::UpdateViewFrustum()
-{
-	MAKE_VECTORS(Edict->v.v_angle);
-	Vector up = gpGlobals->v_up;
-	Vector forward = gpGlobals->v_forward;
-	Vector right = gpGlobals->v_right;
-
-	Vector fc = (Edict->v.origin + Edict->v.view_ofs) + (forward * BOT_MAX_VIEW);
-
-	Vector fbl = fc + (up * f_ffheight * 0.5f) - (right * f_ffwidth * 0.5f);
-	Vector fbr = fc + (up * f_ffheight * 0.5f) + (right * f_ffwidth * 0.5f);
-	Vector ftl = fc - (up * f_ffheight * 0.5f) - (right * f_ffwidth * 0.5f);
-	Vector ftr = fc - (up * f_ffheight * 0.5f) + (right * f_ffwidth * 0.5f);
-
-	Vector nc = (Edict->v.origin + Edict->v.view_ofs) + (forward * BOT_MIN_VIEW);
-
-	Vector nbl = nc + (up * f_fnheight * 0.5f) - (right * f_fnwidth * 0.5f);
-	Vector nbr = nc + (up * f_fnheight * 0.5f) + (right * f_fnwidth * 0.5f);
-	Vector ntl = nc - (up * f_fnheight * 0.5f) - (right * f_fnwidth * 0.5f);
-	Vector ntr = nc - (up * f_fnheight * 0.5f) + (right * f_fnwidth * 0.5f);
-
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_TOP], ftl, ntl, ntr);
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_BOTTOM], fbr, nbr, nbl);
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_LEFT], fbl, nbl, ntl);
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_RIGHT], ftr, ntr, nbr);
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_NEAR], nbr, ntr, ntl);
-	UTIL_SetFrustumPlane(&ViewInfo.ViewFrustumPlanes[FRUSTUM_PLANE_FAR], fbl, ftl, ftr);
+	ViewComponent.DesiredLookTarget = UTIL_GetCentreOfEntity(Target);
+	ViewComponent.bSnapView = bSnapView;
 }
 
 bool AvHAIPlayer::IsObjectInFOV(const edict_t* Object) const
 {
-	if (!UTIL_IsEdictActive(Object) || (Object->v.effects & EF_NODRAW)) { return false; }
+	return ViewComponent.IsObjectInFOV(Object);
+}
 
-	if (IsEdictPlayer(Object) && !IsPlayerActiveInGame(Object)) { return false; }
-
-	// To make things a little more accurate, we're going to treat players as cylinders rather than boxes
-	for (int i = 0; i < 6; i++)
-	{
-		// Our cylinder must be inside all planes to be visible, otherwise return false
-		if (!UTIL_CylinderInsidePlane(&ViewInfo.ViewFrustumPlanes[i], Object->v.origin - Vector(0.0f, 0.0f, 5.0f), 60.0f, 16.0f))
-		{
-			return false;
-		}
-	}
-
-	return true;
+bool AvHAIPlayer::CanSeeObject(const edict_t* Object) const
+{
+	return ViewComponent.CanSeeObject(Object);
 }
 
 bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
@@ -749,7 +585,7 @@ void AvHAIPlayer::HearEnemy(const edict_t* EmittingEdict, float Volume)
 
 void AvHAIPlayer::OnNavMeshModified(EAINavMeshIndex ModifiedMeshIndex)
 {
-	for (auto MoveTaskIt = BotNavInfo.MovementTasks.begin(); MoveTaskIt != BotNavInfo.MovementTasks.end(); MoveTaskIt++)
+	for (auto MoveTaskIt = MoveComponent.MovementTasks.begin(); MoveTaskIt != MoveComponent.MovementTasks.end(); MoveTaskIt++)
 	{
 		AvHAIMoveTask* ThisTask = &(*MoveTaskIt);
 
@@ -772,13 +608,13 @@ void AvHAIPlayer::UpdateNavProfile()
 {
 	if (IsPlayerMarine(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_MARINE);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_MARINE);
 
 		const EAINavMovementFlag PhaseGateFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2;
 
-		const EAINavMovementFlag IgnorePhaseGateFlag = (PhaseGateFlag == EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1)
+		const EAINavMovementFlag IgnorePhaseGateFlag = (EnumHasAnyFlags(PhaseGateFlag, EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1))
 			? EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2
 			: EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1;
 
@@ -786,82 +622,82 @@ void AvHAIPlayer::UpdateNavProfile()
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addIncludeFlags(static_cast<unsigned int>(PhaseGateFlag));
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnorePhaseGateFlag));
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addIncludeFlags(static_cast<unsigned int>(PhaseGateFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnorePhaseGateFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 		return;
 	}
 
 	if (IsPlayerSkulk(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_SKULK);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_SKULK);
 
 		if (PlayerHasWeapon(Player, EAIWeaponId::WEAPON_SKULK_LEAP))
 		{
-			BotNavInfo.NavProfile.Filters.addIncludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_LEAP));
+			MoveComponent.NavProfile.Filters.addIncludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_LEAP));
 		}
 		else
 		{
-			BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_LEAP));
+			MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_LEAP));
 		}
 
 		const EAINavMovementFlag IgnoreBlockageFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 
 		return;
 	}
 
 	if (IsPlayerGorge(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_GORGE);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_GORGE);
 
 		const EAINavMovementFlag IgnoreBlockageFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 
 		return;
 	}
 
 	if (IsPlayerLerk(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK);
 
 		const EAINavMovementFlag IgnoreBlockageFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 
 		return;
 	}
 
 	if (IsPlayerFade(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_FADE);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_FADE);
 
 		const EAINavMovementFlag IgnoreBlockageFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 
 		return;
 	}
 
 	if (IsPlayerOnos(Edict))
 	{
-		BotNavInfo.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_ONOS);
+		MoveComponent.NavProfile = *GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_ONOS);
 
 		const EAINavMovementFlag IgnoreBlockageFlag = (Player->GetTeam() == GetGameRules()->GetTeamANumber())
 			? EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1
 			: EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2;
 
-		BotNavInfo.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
+		MoveComponent.NavProfile.Filters.addExcludeFlags(static_cast<unsigned int>(IgnoreBlockageFlag));
 
 		return;
 	}
@@ -1019,7 +855,7 @@ void AvHAIPlayer::ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon)
 
 void AvHAIPlayer::DEBUG_DrawPath()
 {
-	AvHAIMoveTask* CurrentMoveTask = BotNavInfo.GetCurrentMoveTask();
+	AvHAIMoveTask* CurrentMoveTask = MoveComponent.GetCurrentMoveTask();
 
 	if (!CurrentMoveTask || !CurrentMoveTask->HasPath()) { return; }
 
@@ -1028,9 +864,9 @@ void AvHAIPlayer::DEBUG_DrawPath()
 
 Vector AvHAIPlayer::GetCurrentMoveDestination() const
 {
-	if (BotNavInfo.MovementTasks.size() > 0)
+	if (MoveComponent.MovementTasks.size() > 0)
 	{
-		const AvHAIMoveTask& CoreTask = BotNavInfo.MovementTasks.at(0);
+		const AvHAIMoveTask& CoreTask = MoveComponent.MovementTasks.at(0);
 
 		return CoreTask.CoreTaskDestination;
 	}
@@ -1145,7 +981,7 @@ void AvHAIPlayer::PrintDebugInfo()
 		return;
 	}
 
-	const AvHAIMoveTask* CurrentMoveTask = BotNavInfo.GetCurrentMoveTask();
+	const AvHAIMoveTask* CurrentMoveTask = MoveComponent.GetCurrentMoveTask();
 
 
 	sprintf(interbuf, "Current Move Task Type: %s\n", (CurrentMoveTask) ? UTIL_MovementTaskTypeToChar(CurrentMoveTask->TaskType) : "None");

@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIPlayer.h
+//
+// Primary representation of the bot in code. Handles the bot player logic and current state, including decision-making and combat
+//
+
 #pragma once
 
 #ifndef AVH_AI_PLAYER_H
@@ -10,25 +18,7 @@
 #include "AvHAITactical.h"
 #include "AvHAINavigation.h"
 #include "AvHAIMoveComponent.h"
-
-// These define the bot's view frustum sides
-#define FRUSTUM_PLANE_TOP 0
-#define FRUSTUM_PLANE_BOTTOM 1
-#define FRUSTUM_PLANE_LEFT 2
-#define FRUSTUM_PLANE_RIGHT 3
-#define FRUSTUM_PLANE_NEAR 4
-#define FRUSTUM_PLANE_FAR 5
-
-static const float BOT_FOV = 100.0f;  // Bot's field of view;
-static const float BOT_MAX_VIEW = 9999.0f; // Bot's maximum view distance;
-static const float BOT_MIN_VIEW = 5.0f; // Bot's minimum view distance;
-static const float BOT_ASPECT_RATIO = 1.77778f; // Bot's view aspect ratio, 1.333333 for 4:3, 1.777778 for 16:9, 1.6 for 16:10;
-
-static const float f_fnheight = 2.0f * tan((BOT_FOV * 0.0174532925f) * 0.5f) * BOT_MIN_VIEW;
-static const float f_fnwidth = f_fnheight * BOT_ASPECT_RATIO;
-
-static const float f_ffheight = 2.0f * tan((BOT_FOV * 0.0174532925f) * 0.5f) * BOT_MAX_VIEW;
-static const float f_ffwidth = f_ffheight * BOT_ASPECT_RATIO;
+#include "AvHAIViewComponent.h"
 
 enum class EAICombatStrategy
 {
@@ -37,23 +27,6 @@ enum class EAICombatStrategy
 	COMBAT_STRATEGY_RETREAT,	// Retreat and find health
 	COMBAT_STRATEGY_SKIRMISH,	// Maintain distance, whittle down their health from range and generally be a pain the arse
 	COMBAT_STRATEGY_ATTACK		// Attack the enemy
-};
-
-struct AvHAIViewInfo
-{
-	Vector DesiredLookTarget = g_vecZero;
-	bool bSnapView = false;
-
-	Vector InterpolatingViewTarget = g_vecZero;
-	Vector CurrentInterpolatedView = g_vecZero;
-	float LastTargetTrackUpdate = 0.0f; // Add a delay to how frequently a bot can track a target's movements
-	float ViewInterpolationSpeed = 0.0f; // How fast should the bot turn its view for this interpolated movement? Depends on distance to turn
-	float ViewInterpStartedTime = 0.0f; // Used for interpolation
-
-	float ViewUpdateRate = 0.2f; // How frequently the bot can react to new sightings of enemies etc.
-	float LastViewUpdateTime = 0.0f; // Used to throttle view updates based on ViewUpdateRate
-
-	AvHBotViewFrustumPlane ViewFrustumPlanes[6]; // Bot's view frustum. Essentially, their "screen" for determining visibility of stuff
 };
 
 // Pending message a bot wants to say. Allows for a delay in sending a message to simulate typing, or prevent too many messages on the same frame
@@ -137,23 +110,21 @@ struct AvHAIPlayer
 
 	AvHAISkillLevel BotSkillSettings;
 
-	AvHAIMoveComponent BotNavInfo; // Bot's movement information, their current path, where in the path they are etc.
+	AvHAIMoveComponent MoveComponent; // Bot's movement information, their current path, where in the path they are etc.
+	AvHAIViewComponent ViewComponent;
+
 
 	AvHAIPendingMessageList PendingMessages;
 
 	EAIWeaponId RequiredCombatWeapon = EAIWeaponId::WEAPON_INVALID;
 	AvHMessageID Impulse = MESSAGE_NULL;
 	int ButtonInputs = 0;
-	Vector DesiredLookLocation = g_vecZero;
-	bool bSnapView = false;
 
 	float LastCombatTime = 0.0f;
 
 	AvHAIGuardInfo GuardInfo;
 
 	float LastRequestTime = 0.0f; // When bot last used a voice line to request something. Prevents spam
-
-	AvHAIViewInfo ViewInfo;
 
 	float LastTargetTrackUpdate = 0.0f; // Add a delay to how frequently a bot can track a target's movements
 	Vector LastSafeLocation = g_vecZero;
@@ -167,7 +138,7 @@ struct AvHAIPlayer
 
 	void Initialize();
 	inline bool IsValid() const { return Player != nullptr && !FNullEnt(Edict) && !Edict->free; }
-	inline const NavAgentProfile* GetNavProfile() const { return &BotNavInfo.NavProfile; }
+	inline const NavAgentProfile* GetNavProfile() const { return &MoveComponent.NavProfile; }
 	inline bool IsInitialized() const { return bIsInitialized; }
 	bool IsOnGround() const;
 	bool IsOnLadder() const;
@@ -181,7 +152,7 @@ struct AvHAIPlayer
 	bool HasLookTarget() const;
 	Vector GetLookTarget() const;
 
-	EAINavMoveResult MoveTo(const Vector& DesiredLocation);
+	inline EAINavMoveResult MoveTo(const Vector& DesiredLocation);
 
 	inline Vector GetLocation() const { return Edict->v.origin; }
 	inline Vector GetVelocity() const { return Edict->v.velocity; }
@@ -198,13 +169,11 @@ struct AvHAIPlayer
 	void TestNavThink(float DeltaTime);
 	void StartThink(float DeltaTime);
 	void EndThink(float DeltaTime);
-	void UpdateView(float DeltaTime);
-	void BotUpdateDesiredViewRotation();
-	void InterpolateView(float DeltaTime);
+
 	void LookAt(const Vector& LocationTarget, const bool bSnapView = false);
 	void LookAt(const edict_t* Target, const bool bSnapView = false);
-	void UpdateViewFrustum();
-	bool IsObjectInFOV(const edict_t* Object) const;
+	inline bool IsObjectInFOV(const edict_t* Object) const;
+	inline bool CanSeeObject(const edict_t* Object) const;
 	bool UseObject(edict_t* Object, bool bUseContinuously = false);
 	void DropWeapon();
 	void ReloadWeapon();

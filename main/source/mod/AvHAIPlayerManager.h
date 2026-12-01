@@ -1,3 +1,13 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIPlayerManager.h
+//
+// The entry point for all bot logic. Handles bot creation, removal, and updates. Also manages the global tactical information and nav mesh data
+//
+
+#pragma once
+
 #ifndef AVH_AI_PLAYER_MANAGER_H
 #define AVH_AI_PLAYER_MANAGER_H
 

@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIPlayerUtil.h
+//
+// Helper functions for querying and managing general player states, including status checks and utility functions
+//
+
 #pragma once
 
 #ifndef AVH_AI_PLAYER_HELPER_H

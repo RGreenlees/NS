@@ -1,3 +1,11 @@
+//
+// EvoBot - Neoptolemus' Natural Selection bot, based on Botman's HPB bot template
+//
+// AvHAIMoveComponent.h
+//
+// Handles specific movement logic for the bot, including path following and movement task management
+//
+
 #pragma once
 
 #ifndef AVH_AI_MOVE_COMPONENT_H
@@ -138,6 +146,11 @@ struct AvHAIMoveComponent
 	EAINavMoveResult ProgressWeldTask(AvHAIMoveTask* MoveTask);
 	EAINavMoveResult ProgressObtainWeaponTask(AvHAIMoveTask* MoveTask);
 
+	EAIWeaponId GetMarineBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const;
+	EAIWeaponId GetSkulkBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const;
+	EAIWeaponId GetFadeBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const;
+	EAIWeaponId GetBestWeaponForBreakTask(const AvHAIMoveTask* BreakTask) const;
+
 	EAIWeaponId GetRequiredMoveWeapon() const { return NextFrameMovementInput.RequiredMovementWeapon; }
 	Vector GetVelocityOverride() const { return NextFrameMovementInput.VelocityOverride; }
 	int GetMovementButtonInputs() const { return NextFrameMovementInput.Button; }
@@ -150,6 +163,10 @@ struct AvHAIMoveComponent
 
 	// Returns true once the current move is successfully aborted
 	bool CanAbortCurrentMove();
+
+	inline Vector GetRequiredLookTarget() const { return NextFrameMovementInput.RequiredLookLocation; }
+	bool HasRequiredLookTarget() const { return !vIsZero(NextFrameMovementInput.RequiredLookLocation); }
+	bool RequiresSnapView() const { return NextFrameMovementInput.bSnapView; }
 
 	void Initialize(AvHAIPlayer* NewOwningAIPlayer);
 
