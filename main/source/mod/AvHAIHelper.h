@@ -13,6 +13,7 @@
 
 #include "AvHPlayer.h"
 #include "AvHAIConstants.h"
+#include "AvHAITask.h"
 
 template<class T> inline bool EnumHasAnyFlags(T a, T b) { return (static_cast<uint32>(a) & static_cast<uint32>(b)) > 0; }
 template<class T> inline bool EnumHasAllFlags(T a, T b) { return (static_cast<uint32>(a) & static_cast<uint32>(b)) == static_cast<uint32>(b); }

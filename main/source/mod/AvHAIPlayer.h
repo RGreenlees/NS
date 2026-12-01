@@ -16,6 +16,7 @@
 #include "AvHAINavConstants.h"
 #include "AvHAIMath.h"
 #include "AvHAITactical.h"
+#include "AvHAITask.h"
 #include "AvHAINavigation.h"
 #include "AvHAIMoveComponent.h"
 #include "AvHAIViewComponent.h"
@@ -64,25 +65,6 @@ struct AvHAISkillLevel
 	float alien_bot_aim_skill = 0.5f; // How quickly the bot can lock on to an enemy
 	float alien_bot_motion_tracking_skill = 0.5f; // How well the bot can follow an enemy target's motion
 	float alien_bot_view_speed = 0.5f; // How fast a bot can spin its view to aim in a given direction
-};
-
-// A bot task is a goal the bot wants to perform, such as attacking a structure, placing a structure etc. NOT USED BY COMMANDER
-struct AvHAIPlayerTask
-{
-	EAITaskType TaskType = EAITaskType::TASK_NONE; // Task Type (e.g. build, attack, defend, heal etc)
-	Vector TaskLocation = g_vecZero; // Task location, if task needs one (e.g. where to place structure for TASK_BUILD)
-	edict_t* TaskTarget = nullptr; // Reference to a target, if task needs one (e.g. TASK_ATTACK)
-	edict_t* TaskSecondaryTarget = nullptr; // Secondary target, if task needs one (e.g. TASK_REINFORCE)
-	EAIStructureType StructureType = EAIStructureType::STRUCTURE_NONE; // For Gorges, what structure to build (if TASK_BUILD)
-	float TaskStartedTime = 0.0f; // When the bot started this task. Helps time-out if the bot gets stuck trying to complete it
-	bool bIssuedByCommander = false; // Was this task issued by the commander? Top priority if so
-	bool bTargetIsPlayer = false; // Is the TaskTarget a player?
-	bool bTaskIsUrgent = false; // Determines whether this task is prioritised over others if bot has multiple
-	bool bIsWaitingForBuildLink = false; // If true, Gorge has sent the build impulse and is waiting to see if the building materialised
-	float LastBuildAttemptTime = 0.0f; // When did the Gorge last try to place a structure?
-	int BuildAttempts = 0; // How many attempts the Gorge has tried to place it, so it doesn't keep trying forever
-	AvHMessageID Evolution = MESSAGE_NULL; // Used by TASK_EVOLVE to determine what to evolve into
-	float TaskLength = 0.0f; // If a task has gone on longer than this time, it will be considered completed
 };
 
 struct AvHAIPlayer

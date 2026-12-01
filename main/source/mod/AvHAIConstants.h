@@ -144,33 +144,6 @@ enum class EAIDebugMode : uint8
 	TESTNAV // Will pick random points to navigate to. Will also evolve to a even spread of alien types (if alien)
 };
 
-// The list of potential task types for the bot_task structure
-enum class EAITaskType
-{
-	TASK_NONE,
-	TASK_GET_HEALTH,
-	TASK_GET_AMMO,
-	TASK_GET_WEAPON,
-	TASK_GET_EQUIPMENT,
-	TASK_BUILD,
-	TASK_ATTACK,
-	TASK_MOVE,
-	TASK_CAP_RESNODE,
-	TASK_DEFEND,
-	TASK_GUARD,
-	TASK_HEAL,
-	TASK_WELD,
-	TASK_RESUPPLY,
-	TASK_EVOLVE,
-	TASK_COMMAND,
-	TASK_USE,
-	TASK_TOUCH,
-	TASK_REINFORCE_STRUCTURE,
-	TASK_SECURE_HIVE,
-	TASK_PLACE_MINE,
-	TASK_ASSAULT_MARINE_BASE
-};
-
 //
 enum class EAIAttackResult
 {
