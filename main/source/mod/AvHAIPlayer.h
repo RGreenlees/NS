@@ -178,6 +178,8 @@ struct AvHAIPlayer
 	bool HasWeapon(EAIWeaponId DesiredWeapon);
 	void ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon);
 
+	Vector GetAimDirection() const;
+
 	AvHTeamNumber GetTeam() const;
 
 	void DEBUG_DrawPath();

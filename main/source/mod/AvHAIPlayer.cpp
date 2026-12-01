@@ -412,8 +412,8 @@ bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
 
 	if (!bUseContinuously && ((gpGlobals->time - LastUseTime) < min_player_use_interval)) { return false; }
 
-	Vector AimDir = vGetForwardVector2D(Edict->v.v_angle);
-	Vector TargetAimDir = vGetNormalized2D(AimPoint - GetEyePosition());
+	const Vector AimDir = GetAimDirection();
+	const Vector TargetAimDir = vGetNormalized2D(AimPoint - GetEyePosition());
 
 	float AimDot = vDotProduct2D(AimDir, TargetAimDir);
 
@@ -536,14 +536,14 @@ void AvHAIPlayer::DropWeapon()
 {
 	// Look straight ahead so we don't accidentally drop the weapon right at our feet and pick it up again instantly
 
-	Vector AimDir = vGetForwardVector(Edict->v.v_angle);
-	Vector TargetAimDir = Vector(AimDir.x, AimDir.y, 0.0f);
+	const Vector AimDir = GetAimDirection();
+	const Vector TargetAimDir = Vector(AimDir.x, AimDir.y, 0.0f);
 
 	Vector LookLoc = GetEyePosition() + (TargetAimDir * 100.0f);
 
 	LookAt(LookLoc);
 
-	float AimDot = vDotProduct(AimDir, TargetAimDir);
+	const float AimDot = vDotProduct(AimDir, TargetAimDir);
 
 	if (AimDot >= 0.95f)
 	{
@@ -775,6 +775,13 @@ bool AvHAIPlayer::HasWeapon(EAIWeaponId DesiredWeapon)
 	return PlayerHasWeapon(Player, DesiredWeapon);
 }
 
+Vector AvHAIPlayer::GetAimDirection() const
+{
+	if (!IsValid()) { return ZERO_VECTOR; }
+
+	return vGetForwardVector(Edict->v.v_angle);
+}
+
 AvHTeamNumber AvHAIPlayer::GetTeam() const
 {
 	return Player->GetTeam();
@@ -822,7 +829,7 @@ void AvHAIPlayer::ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon)
 		TargetAimDir = vGetNormalized(UTIL_GetCentreOfEntity(Target) - EyePosition);
 	}
 
-	const Vector AimDir = vGetForwardVector(Edict->v.v_angle);
+	const Vector AimDir = GetAimDirection();
 
 	bool bWillHit = false;
 

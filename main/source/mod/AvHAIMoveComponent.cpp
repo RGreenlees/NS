@@ -7,6 +7,8 @@
 #include "AvHWeldable.h"
 #include "AvHAIPlayerManager.h"
 
+static constexpr float kLeapImpulse = 500.0f; // Impulse applied to the skulk when leaping
+
 void AvHAIMoveComponent::Initialize(AvHAIPlayer* NewOwningAIPlayer)
 {
 	OwningAIPlayer = NewOwningAIPlayer;
@@ -304,6 +306,59 @@ void AvHAIMoveComponent::AddMovementTask(AvHAIMoveTask& NewTask)
 	MovementTasks.push_back(NewTask);
 }
 
+bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
+{
+	const EAIWeaponId LeapWeaponId = (IsPlayerSkulk(OwningAIPlayer->Edict)) ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
+
+	NextFrameMovementInput.RequiredMovementWeapon = LeapWeaponId;
+
+	if (OwningAIPlayer->GetCurrentWeapon() != LeapWeaponId) { return true; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
+
+	Vector RequiredLeapDirection = ZERO_VECTOR;
+
+	const bool bShouldLeap = ShouldSkulkLeap(CurrentPathNode->ToLocation, OwningAIPlayer->GetPlayerRadius(), RequiredLeapDirection);
+
+	if (!bShouldLeap)
+	{
+		if (!OwningAIPlayer->IsOnGround())
+		{
+			NextFrameMovementInput.DesiredMoveDirection = ZERO_VECTOR;
+		}
+		else
+		{
+			NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
+		}
+
+		return true;
+	}
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(RequiredLeapDirection);
+	NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetEyePosition() + (RequiredLeapDirection * 100.0f);
+	NextFrameMovementInput.bSnapView = true;
+
+	const Vector CurrentAimDirection = OwningAIPlayer->GetAimDirection();
+
+	if (vDotProduct(CurrentAimDirection, RequiredLeapDirection) > 0.99f)
+	{
+		const float LeapEnergyCost = BALANCE_VAR(kLeapEnergyCost);
+		const float CurrentEnergy = GetPlayerEnergy(OwningAIPlayer->Edict);
+
+		// Make sure the bot can always leap.
+		if (CurrentEnergy < LeapEnergyCost)
+		{
+			OwningAIPlayer->Player->Energize((LeapEnergyCost - CurrentEnergy) + 1.0f);
+		}
+
+		OwningAIPlayer->ButtonInputs |= IN_ATTACK2;
+	}
+
+	return true;
+}
+
 bool AvHAIMoveComponent::NewPhaseGateMove(AvHAIPath* Path)
 {
 	if (!OwningAIPlayer || !Path || !Path->IsValidPath()) { return false; }
@@ -359,39 +414,43 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 
 	switch (CurrentPathNode->MovementFlag)
 	{
-	case EAINavMovementFlag::NAV_FLAG_WALK:
-		bMadeMove = NewGroundMove(Path);
-		CheckGroundMoveStuckAndReact(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_FALL:
-	case EAINavMovementFlag::NAV_FLAG_FATALFALL:
-		bMadeMove = NewFallMove(Path);
-		CheckFallMoveStuckAndReact(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_JUMP:
-	case EAINavMovementFlag::NAV_FLAG_FATALJUMP:
-		bMadeMove = NewJumpMove(Path);
-		CheckJumpMoveStuckAndReact(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_LADDER:
-		bMadeMove = NewLadderMove(Path);
-		CheckLadderMoveStuckAndReact(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
-		bMadeMove = NewWallClimbMove(Path);
-		CheckWallClimbMoveStuckAndReact(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_PLATFORM:
-		bMadeMove = NewPlatformMove(Path);
-		break;
-	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
-	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
-		bMadeMove = NewPhaseGateMove(Path);
-		break;
-	default:
-		bMadeMove = NewGroundMove(Path);
-		CheckGroundMoveStuckAndReact(Path);
-		break;
+		case EAINavMovementFlag::NAV_FLAG_WALK:
+		case EAINavMovementFlag::NAV_FLAG_CROUCH:
+			bMadeMove = NewGroundMove(Path);
+			CheckGroundMoveStuckAndReact(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_FALL:
+		case EAINavMovementFlag::NAV_FLAG_FATALFALL:
+			bMadeMove = NewFallMove(Path);
+			CheckFallMoveStuckAndReact(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_JUMP:
+		case EAINavMovementFlag::NAV_FLAG_FATALJUMP:
+			bMadeMove = NewJumpMove(Path);
+			CheckJumpMoveStuckAndReact(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_LADDER:
+			bMadeMove = NewLadderMove(Path);
+			CheckLadderMoveStuckAndReact(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
+			bMadeMove = NewWallClimbMove(Path);
+			CheckWallClimbMoveStuckAndReact(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_PLATFORM:
+			bMadeMove = NewPlatformMove(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
+		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
+			bMadeMove = NewPhaseGateMove(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_LEAP:
+			bMadeMove = NewLeapMove(Path);
+			break;
+		default:
+			bMadeMove = NewGroundMove(Path);
+			CheckGroundMoveStuckAndReact(Path);
+			break;
 	}
 
 	const Vector CurrentPosition = OwningAIPlayer->GetLocation();
@@ -3473,4 +3532,126 @@ void AvHAIMovementInput::GenerateMovementOutputs(const Vector& CurrentViewAngles
 		Button |= IN_FORWARD;
 		Button |= IN_MOVELEFT;
 	}
+}
+
+// Helper: Computes the required aim vector to hit 'end' in exactly 't' seconds given 'baseVel'
+static Vector ComputeRequiredImpulse(const Vector& MoveDelta, const Vector& CurrentVelocity, float LandTime)
+{
+	Vector RequiredVelocity = ZERO_VECTOR;
+
+	RequiredVelocity.x = (MoveDelta.x / LandTime) - CurrentVelocity.x;
+	RequiredVelocity.y = (MoveDelta.y / LandTime) - CurrentVelocity.y;
+	RequiredVelocity.z = ((MoveDelta.z + 0.5f * GOLDSRC_GRAVITY * LandTime * LandTime) / LandTime) - CurrentVelocity.z;
+
+	return RequiredVelocity;
+}
+
+bool AvHAIMoveComponent::ShouldSkulkLeap(const Vector& TargetPosition,	float LandingTolerance,	Vector& OutAimDirection)
+{
+	const Vector Start = OwningAIPlayer->GetLocation();
+	const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
+
+	const Vector MoveDelta = TargetPosition - Start;
+	const float HorizontalDistance = vDist2D(Start, TargetPosition);
+
+	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
+
+	OutAimDirection = ZERO_VECTOR;
+
+	// 1. CHECK IF CURRENT MOMENTUM ALREADY REACHES TARGET (Mid-Air Coasting)
+	if (!bIsOnGround)
+	{
+		// Solve: 0.5 * g * t^2 - currentVel.z * t + delta.z = 0
+		const float a = 0.5f * GOLDSRC_GRAVITY;
+		const float b = -CurrentVelocity.z;
+		const float c = MoveDelta.z;
+		const float disc = b * b - 4.0f * a * c;
+
+		if (disc >= 0.0f)
+		{
+			const float sqrtDisc = sqrtf(disc);
+			const float times[2] = { (-b - sqrtDisc) / (2.0f * a), (-b + sqrtDisc) / (2.0f * a) };
+
+			for (int i = 0; i < 2; ++i)
+			{
+				const float t = times[i];
+				if (t > 0.0f)
+				{
+					const float predX = Start.x + CurrentVelocity.x * t;
+					const float predY = Start.y + CurrentVelocity.y * t;
+					const float errX = TargetPosition.x - predX;
+					const float errY = TargetPosition.y - predY;
+
+					if ((errX * errX + errY * errY) <= sqrf(LandingTolerance))
+					{
+						return false;
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		// On ground: don't waste leap energy on tiny steps/hops
+		if (HorizontalDistance <= LandingTolerance && fabsf(MoveDelta.z) <= 45.0f)
+		{
+			return false;
+		}
+	}
+
+	// 2. DETERMINE EFFECTIVE BASE VELOCITY FOR LEAP
+	// On the ground in NS1, leap overrides/resets stationary ground friction,
+	// whereas mid-air leap adds directly onto existing velocity.
+	const Vector BaseVelocity = bIsOnGround ? ZERO_VECTOR : CurrentVelocity;
+
+	// 3. SEARCH FOR SHORTEST VALID FLIGHT TIME (LOWEST ARC)
+	const float minT = 0.05f;
+	const float maxT = 2.50f;
+	const float stepT = 0.05f;
+
+	float bestT = -1.0f;
+
+	for (float t = minT; t <= maxT; t += stepT)
+	{
+		const Vector RequiredImpulse = ComputeRequiredImpulse(MoveDelta, BaseVelocity, t);
+		const float RequiredSpeed = vSize3D(RequiredImpulse);
+
+		if (RequiredSpeed <= kLeapImpulse)
+		{
+			// Refine the exact entry point between (t - stepT) and t using binary search
+			// so we aim for the fastest, flattest trajectory possible
+			float lowT = (t - stepT > minT) ? (t - stepT) : minT;
+			float highT = t;
+
+			for (int iter = 0; iter < 8; ++iter)
+			{
+				float midT = 0.5f * (lowT + highT);
+				const Vector midImp = ComputeRequiredImpulse(MoveDelta, BaseVelocity, midT);
+				const float midSpeed = vSize3D(midImp);
+
+				if (midSpeed <= kLeapImpulse)
+					highT = midT;
+				else
+					lowT = midT;
+			}
+
+			bestT = highT;
+			break;
+		}
+	}
+
+	if (bestT < 0.0f)
+		return false;
+
+	// 4. COMPUTE FINAL UNIT AIM VECTOR
+	const Vector FinalImpulse = ComputeRequiredImpulse(MoveDelta, BaseVelocity, bestT);
+	const float FinalSpeed = vSize3D(FinalImpulse);
+
+	if (fNearlyEqual(FinalSpeed, 0.0f))
+	{
+		return false;
+	}
+
+	OutAimDirection = vGetNormalized(FinalImpulse);
+	return true;
 }

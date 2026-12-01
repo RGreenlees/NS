@@ -116,6 +116,7 @@ struct AvHAIMoveComponent
 	bool NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Platform);
 	bool NewRidePlatformMove(AvHAIPath* Path, const edict_t* Platform, const Vector& DesiredStop);
 	bool NewPhaseGateMove(AvHAIPath* Path);
+	bool NewLeapMove(AvHAIPath* Path);
 	bool NewWallClimbMove(AvHAIPath* Path);
 	bool NewBlinkClimbMove(AvHAIPath* Path);
 
@@ -160,6 +161,8 @@ struct AvHAIMoveComponent
 
 	void GenerateMovementInputs(const Vector& CurrentViewAngles, float MaxSpeed);
 	void ClearMovementInputs();
+
+	bool ShouldSkulkLeap(const Vector& TargetPosition, float LandingTolerance, Vector& OutAimDirection);
 
 	// Returns true once the current move is successfully aborted
 	bool CanAbortCurrentMove();

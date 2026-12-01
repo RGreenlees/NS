@@ -1531,17 +1531,23 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
-	else if (FStrEq(pcmd, "testfindfloor"))
+	else if (FStrEq(pcmd, "testleap"))
 	{
 		edict_t* ListenEdict = INDEXENT(1);
 
 		if (!FNullEnt(ListenEdict))
 		{
-			const Vector FoundFloor = UTIL_FindFloor(ListenEdict->v.origin);
+			vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
-			if (!vIsZero(FoundFloor))
+			if (AIPlayers.size() > 0)
 			{
-				UTIL_DrawLine(ListenEdict, FoundFloor, FoundFloor + Vector(0.0f, 0.0f, 16.0f), 10.0f);
+				Vector LeapDir = ZERO_VECTOR;
+				const bool bShouldLeap = AIPlayers[0]->MoveComponent.ShouldSkulkLeap(ListenEdict->v.origin, 32.0f, LeapDir);
+
+				if (bShouldLeap)
+				{
+					UTIL_DrawLine(ListenEdict, AIPlayers[0]->GetLocation(), AIPlayers[0]->GetLocation() + LeapDir * 100.0f, 10.0f);
+				}
 			}
 		}
 
