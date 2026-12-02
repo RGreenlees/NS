@@ -727,12 +727,16 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile3.Filters.setAreaCost(12, 1.0);
 	BaseAgentProfiles.push_back(NewProfile3);
 
+	const EAINavMovementFlag FadeMovementFlags =
+		(SkulkMovementFlags
+		| EAINavMovementFlag::NAV_FLAG_LEAP);
+
 	// Fade agent profile
 	NavAgentProfile NewProfile4;
 	NewProfile4.MeshIndex = EAINavMeshIndex::NAV_MESH_REGULAR;
 	NewProfile4.AgentStandHullIndex = human_hull;
 	NewProfile4.AgentCrouchHullIndex = head_hull;
-	NewProfile4.Filters.setIncludeFlags(static_cast<unsigned int>(SkulkMovementFlags));
+	NewProfile4.Filters.setIncludeFlags(static_cast<unsigned int>(FadeMovementFlags));
 	NewProfile4.Filters.setExcludeFlags(static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_DISABLED));
 	NewProfile4.Filters.setAreaCost(0, 0.0);
 	NewProfile4.Filters.setAreaCost(1, 1.0);

@@ -1542,7 +1542,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 			if (AIPlayers.size() > 0)
 			{
 				Vector LeapDir = ZERO_VECTOR;
-				const bool bShouldLeap = AIPlayers[0]->MoveComponent.ShouldSkulkLeap(ListenEdict->v.origin, 32.0f, LeapDir);
+				const bool bShouldLeap = AIPlayers[0]->MoveComponent.EvaluateShouldLeap(ListenEdict->v.origin, LeapDir);
 
 				if (bShouldLeap)
 				{

@@ -31,6 +31,14 @@ enum class EAIMovementTraceType
 	LOWER_RIGHT
 };
 
+enum class EAILeapMoveAction
+{
+	Nothing,    // Trajectory is on-target; let gravity finish the landing
+	Accelerate, // Falling short slightly; hold forward for GoldSrc air acceleration
+	Brake,      // Overshooting slightly; hold opposite direction to air-brake
+	Leap        // Falling short significantly (or launching from ground); trigger Leap/Blink
+};
+
 struct AvHAIMovementInput
 {
 	float			ForwardMove = 0.0f;
@@ -162,7 +170,7 @@ struct AvHAIMoveComponent
 	void GenerateMovementInputs(const Vector& CurrentViewAngles, float MaxSpeed);
 	void ClearMovementInputs();
 
-	bool ShouldSkulkLeap(const Vector& TargetPosition, float LandingTolerance, Vector& OutAimDirection);
+	bool EvaluateShouldLeap(const Vector& TargetPosition, Vector& OutAimDirection);
 
 	// Returns true once the current move is successfully aborted
 	bool CanAbortCurrentMove();

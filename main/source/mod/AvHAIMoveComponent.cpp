@@ -8,6 +8,40 @@
 #include "AvHAIPlayerManager.h"
 
 static constexpr float kLeapImpulse = 500.0f; // Impulse applied to the skulk when leaping
+static constexpr float kBlinkImpulse = 255.0f; // We use a high value for blink since you can technically keep blinking to go really far
+
+// Computes the exact horizontal velocity needed to land on TargetPosition given current Z and Vz.
+// Returns false if the current vertical trajectory will not reach TargetZ (needs another leap/blink).
+static bool ComputeIdealAirVelocityXY(
+	const Vector& Start,
+	const Vector& CurrentVel,
+	const Vector& TargetPosition,
+	Vector& OutIdealVelXY,
+	float& OutTimeToLand)
+{
+	const float DeltaZ = TargetPosition.z - Start.z;
+	const float a = 0.5f * GOLDSRC_GRAVITY;
+	const float b = -CurrentVel.z;
+	const float c = DeltaZ;
+	const float Disc = b * b - 4.0f * a * c;
+
+	if (Disc < 0.0f)
+	{
+		return false;
+	}
+
+	const float t = (-b + sqrtf(Disc)) / (2.0f * a);
+	if (t <= 0.02f)
+	{
+		return false;
+	}
+
+	OutTimeToLand = t;
+	OutIdealVelXY.x = (TargetPosition.x - Start.x) / t;
+	OutIdealVelXY.y = (TargetPosition.y - Start.y) / t;
+	OutIdealVelXY.z = 0.0f;
+	return true;
+}
 
 void AvHAIMoveComponent::Initialize(AvHAIPlayer* NewOwningAIPlayer)
 {
@@ -41,6 +75,10 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 		CurrentPathNode = Path->GetCurrentPathNode();
 		NextPathNode = Path->GetNextPathNode();
 	}
+
+	const Vector FloorLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
+
+	const bool bHasReachedPlatform = AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, CurrentPathNode->ToLocation, Vector(16.0f, 16.0f, 32.0f));
 
 	if (OwningAIPlayer->IsInWater())
 	{
@@ -308,7 +346,8 @@ void AvHAIMoveComponent::AddMovementTask(AvHAIMoveTask& NewTask)
 
 bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 {
-	const EAIWeaponId LeapWeaponId = (IsPlayerSkulk(OwningAIPlayer->Edict)) ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
+	const bool bIsSkulk = IsPlayerSkulk(OwningAIPlayer->Edict);
+	const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
 
 	NextFrameMovementInput.RequiredMovementWeapon = LeapWeaponId;
 
@@ -318,42 +357,148 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 
 	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
 
+	const Vector Start = OwningAIPlayer->GetLocation();
+	const Vector Target = CurrentPathNode->ToLocation;
+	const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
+	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
+	const float HorizontalDistance = vDist2D(Start, Target);
+
+	// Only crouch in mid-air (tucks hull bottom by 18 units to clear ledge lips); never crouch on ground
+	NextFrameMovementInput.bShouldCrouch = !bIsOnGround;
+
+	Vector FlatDir = vGetNormalized2D(Target - Start);
+	if (vSize2D(FlatDir) <= 0.01f)
+	{
+		FlatDir = vGetNormalized2D(OwningAIPlayer->GetAimDirection());
+	}
+
+	// Check if we are safely over the destination platform (or right on top of the target)
+	bool bHasReachedPlatform = false;
+
+	if (!bIsOnGround)
+	{
+		const Vector FloorLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
+		const bool bFloorHighEnough = (FloorLocation.z >= Target.z - 24.0f);
+		bHasReachedPlatform = bFloorHighEnough &&
+			AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, Target, Vector(16.0f, 16.0f, 32.0f));
+	}
+
+	// 1. EVALUATE WHETHER WE NEED TO LEAP / BLINK
 	Vector RequiredLeapDirection = ZERO_VECTOR;
 
-	const bool bShouldLeap = ShouldSkulkLeap(CurrentPathNode->ToLocation, OwningAIPlayer->GetPlayerRadius(), RequiredLeapDirection);
+	const bool bShouldLeap = !bHasReachedPlatform && EvaluateShouldLeap(Target, RequiredLeapDirection);
 
-	if (!bShouldLeap)
+	if (bShouldLeap || (bIsOnGround && vDist2DSq(Start, CurrentPathNode->FromLocation) < vDist2DSq(Start, CurrentPathNode->ToLocation)))
 	{
-		if (!OwningAIPlayer->IsOnGround())
+		NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(RequiredLeapDirection);
+		NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetEyePosition() + (RequiredLeapDirection * 100.0f);
+		NextFrameMovementInput.bSnapView = true;
+
+		if (vDotProduct(OwningAIPlayer->GetAimDirection(), RequiredLeapDirection) > 0.96f)
 		{
-			NextFrameMovementInput.DesiredMoveDirection = ZERO_VECTOR;
-		}
-		else
-		{
-			NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
+			const float LeapEnergyCost = bIsSkulk
+				? BALANCE_VAR(kLeapEnergyCost)
+				: BALANCE_VAR(kBlinkEnergyCost);
+
+			const float CurrentEnergy = GetPlayerEnergy(OwningAIPlayer->Edict);
+
+			if (CurrentEnergy < LeapEnergyCost)
+			{
+				OwningAIPlayer->Player->Energize((LeapEnergyCost - CurrentEnergy) + 0.01f);
+			}
+
+			OwningAIPlayer->ButtonInputs |= IN_ATTACK2;
 		}
 
 		return true;
 	}
 
-	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(RequiredLeapDirection);
-	NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetEyePosition() + (RequiredLeapDirection * 100.0f);
-	NextFrameMovementInput.bSnapView = true;
-
-	const Vector CurrentAimDirection = OwningAIPlayer->GetAimDirection();
-
-	if (vDotProduct(CurrentAimDirection, RequiredLeapDirection) > 0.99f)
+	// Ground movement
+	if (bIsOnGround)
 	{
-		const float LeapEnergyCost = BALANCE_VAR(kLeapEnergyCost);
-		const float CurrentEnergy = GetPlayerEnergy(OwningAIPlayer->Edict);
+		NextFrameMovementInput.DesiredMoveDirection = FlatDir;
+		return true;
+	}
 
-		// Make sure the bot can always leap.
-		if (CurrentEnergy < LeapEnergyCost)
+	// We have cleared the gap and solid platform floor is underneath us.
+	// Gently brake excess horizontal speed so we drop cleanly onto Target without overshooting.
+	if (bHasReachedPlatform)
+	{
+		const float HorizSpeed = vSize2D(CurrentVelocity);
+		if (HorizontalDistance <= 48.0f || HorizSpeed > 260.0f)
 		{
-			OwningAIPlayer->Player->Energize((LeapEnergyCost - CurrentEnergy) + 1.0f);
+			// Blend down toward a controlled landing speed (~180 u/s toward Target, or stop if already on it)
+			const Vector DesiredLandingVel = (HorizontalDistance > 24.0f) ? (FlatDir * 180.0f) : ZERO_VECTOR;
+			Vector GuidedVel;
+			GuidedVel.x = CurrentVelocity.x + (DesiredLandingVel.x - CurrentVelocity.x) * 0.30f;
+			GuidedVel.y = CurrentVelocity.y + (DesiredLandingVel.y - CurrentVelocity.y) * 0.30f;
+			GuidedVel.z = CurrentVelocity.z;
+
+			NextFrameMovementInput.VelocityOverride = GuidedVel;
+
+			NextFrameMovementInput.DesiredMoveDirection = (HorizSpeed > 150.0f)
+				? -vGetNormalized2D(CurrentVelocity)
+				: ZERO_VECTOR;
+		}
+		else
+		{
+			NextFrameMovementInput.DesiredMoveDirection = FlatDir;
 		}
 
-		OwningAIPlayer->ButtonInputs |= IN_ATTACK2;
+		return true;
+	}
+
+	// We are over the gap, but not yet safely on the destination platform: Aim slightly PAST the target lip (intentional overshoot bias)
+	// so we never clip the front edge of the platform before bHasReachedPlatform becomes true.
+	const float OvershootPastLip = 36.0f;
+
+	Vector GuidanceTarget = Target + (FlatDir * OvershootPastLip);
+
+	if (Target.z > Start.z)
+	{
+		GuidanceTarget.z += 24.0f;
+	}
+
+	Vector IdealVelocityXY = ZERO_VECTOR;
+	float TimeToLand = 0.0f;
+
+	if (ComputeIdealAirVelocityXY(Start, CurrentVelocity, GuidanceTarget, IdealVelocityXY, TimeToLand))
+	{
+		// Keep a minimum forward speed over the gap so we don't stall short of the ledge lip
+		const float MinGapSpeed = 280.0f;
+		const float IdealSpeed = vSize2D(IdealVelocityXY);
+
+		if (IdealSpeed > 1.0f && IdealSpeed < MinGapSpeed && HorizontalDistance > 48.0f)
+		{
+			IdealVelocityXY = (IdealVelocityXY / IdealSpeed) * MinGapSpeed;
+		}
+
+		const float BlendAlpha = 0.25f;
+
+		Vector GuidedVelocity;
+
+		GuidedVelocity.x = CurrentVelocity.x + (IdealVelocityXY.x - CurrentVelocity.x) * BlendAlpha;
+		GuidedVelocity.y = CurrentVelocity.y + (IdealVelocityXY.y - CurrentVelocity.y) * BlendAlpha;
+		GuidedVelocity.z = CurrentVelocity.z;
+
+		// Subtle lip-clearance boost: if close to an elevated ledge and barely below lip height,
+		// gently lift Z so the bot clears the edge cleanly instead of bumping its shins.
+		if (HorizontalDistance < 110.0f && Start.z < Target.z + 12.0f && GuidedVelocity.z < 160.0f)
+		{
+			GuidedVelocity.z = fminf(160.0f, GuidedVelocity.z + 45.0f);
+		}
+
+		NextFrameMovementInput.VelocityOverride = GuidedVelocity;
+		NextFrameMovementInput.DesiredMoveDirection = FlatDir;
+	}
+	else
+	{
+		// Still climbing toward Target point: maintain forward speed toward the overshoot point
+		const float HorizSpeed = fmaxf(vSize2D(CurrentVelocity), 300.0f);
+		Vector AlignedVel = FlatDir * HorizSpeed;
+		AlignedVel.z = CurrentVelocity.z;
+		NextFrameMovementInput.VelocityOverride = AlignedVel;
+		NextFrameMovementInput.DesiredMoveDirection = FlatDir;
 	}
 
 	return true;
@@ -3534,124 +3679,69 @@ void AvHAIMovementInput::GenerateMovementOutputs(const Vector& CurrentViewAngles
 	}
 }
 
-// Helper: Computes the required aim vector to hit 'end' in exactly 't' seconds given 'baseVel'
-static Vector ComputeRequiredImpulse(const Vector& MoveDelta, const Vector& CurrentVelocity, float LandTime)
-{
-	Vector RequiredVelocity = ZERO_VECTOR;
-
-	RequiredVelocity.x = (MoveDelta.x / LandTime) - CurrentVelocity.x;
-	RequiredVelocity.y = (MoveDelta.y / LandTime) - CurrentVelocity.y;
-	RequiredVelocity.z = ((MoveDelta.z + 0.5f * GOLDSRC_GRAVITY * LandTime * LandTime) / LandTime) - CurrentVelocity.z;
-
-	return RequiredVelocity;
-}
-
-bool AvHAIMoveComponent::ShouldSkulkLeap(const Vector& TargetPosition,	float LandingTolerance,	Vector& OutAimDirection)
+bool AvHAIMoveComponent::EvaluateShouldLeap(const Vector& TargetPosition, Vector& OutAimDirection)
 {
 	const Vector Start = OwningAIPlayer->GetLocation();
-	const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
-
+	const Vector CurrentVel = OwningAIPlayer->GetVelocity();
 	const Vector MoveDelta = TargetPosition - Start;
-	const float HorizontalDistance = vDist2D(Start, TargetPosition);
 
+	const float HorizDist = vDist2D(Start, TargetPosition);
 	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
 
-	OutAimDirection = ZERO_VECTOR;
+	const bool bIsFadeBlink = IsPlayerFade(OwningAIPlayer->Edict);
 
-	// 1. CHECK IF CURRENT MOMENTUM ALREADY REACHES TARGET (Mid-Air Coasting)
-	if (!bIsOnGround)
+	Vector FlatDir = vGetNormalized2D(MoveDelta);
+	if (vSize2D(FlatDir) <= 0.01f)
 	{
-		// Solve: 0.5 * g * t^2 - currentVel.z * t + delta.z = 0
-		const float a = 0.5f * GOLDSRC_GRAVITY;
-		const float b = -CurrentVelocity.z;
-		const float c = MoveDelta.z;
-		const float disc = b * b - 4.0f * a * c;
-
-		if (disc >= 0.0f)
-		{
-			const float sqrtDisc = sqrtf(disc);
-			const float times[2] = { (-b - sqrtDisc) / (2.0f * a), (-b + sqrtDisc) / (2.0f * a) };
-
-			for (int i = 0; i < 2; ++i)
-			{
-				const float t = times[i];
-				if (t > 0.0f)
-				{
-					const float predX = Start.x + CurrentVelocity.x * t;
-					const float predY = Start.y + CurrentVelocity.y * t;
-					const float errX = TargetPosition.x - predX;
-					const float errY = TargetPosition.y - predY;
-
-					if ((errX * errX + errY * errY) <= sqrf(LandingTolerance))
-					{
-						return false;
-					}
-				}
-			}
-		}
+		FlatDir = vGetNormalized2D(OwningAIPlayer->GetAimDirection());
 	}
-	else
+
+	// Aim slightly past the target point on launch so the initial arc clears the platform lip
+	const Vector LaunchTarget = TargetPosition + (FlatDir * 36.0f) + Vector(0.0f, 0.0f, (MoveDelta.z > 0.0f) ? 24.0f : 0.0f);
+
+	// 1. ON THE GROUND: Always launch with a clean, shallow arc (unless already standing on target)
+	if (bIsOnGround)
 	{
-		// On ground: don't waste leap energy on tiny steps/hops
-		if (HorizontalDistance <= LandingTolerance && fabsf(MoveDelta.z) <= 45.0f)
+		if (HorizDist <= 32.0f && fabsf(MoveDelta.z) <= 32.0f)
 		{
 			return false;
 		}
-	}
 
-	// 2. DETERMINE EFFECTIVE BASE VELOCITY FOR LEAP
-	// On the ground in NS1, leap overrides/resets stationary ground friction,
-	// whereas mid-air leap adds directly onto existing velocity.
-	const Vector BaseVelocity = bIsOnGround ? ZERO_VECTOR : CurrentVelocity;
-
-	// 3. SEARCH FOR SHORTEST VALID FLIGHT TIME (LOWEST ARC)
-	const float minT = 0.05f;
-	const float maxT = 2.50f;
-	const float stepT = 0.05f;
-
-	float bestT = -1.0f;
-
-	for (float t = minT; t <= maxT; t += stepT)
-	{
-		const Vector RequiredImpulse = ComputeRequiredImpulse(MoveDelta, BaseVelocity, t);
-		const float RequiredSpeed = vSize3D(RequiredImpulse);
-
-		if (RequiredSpeed <= kLeapImpulse)
+		float PitchZ = 0.30f;
+		if (MoveDelta.z > 64.0f)
 		{
-			// Refine the exact entry point between (t - stepT) and t using binary search
-			// so we aim for the fastest, flattest trajectory possible
-			float lowT = (t - stepT > minT) ? (t - stepT) : minT;
-			float highT = t;
-
-			for (int iter = 0; iter < 8; ++iter)
-			{
-				float midT = 0.5f * (lowT + highT);
-				const Vector midImp = ComputeRequiredImpulse(MoveDelta, BaseVelocity, midT);
-				const float midSpeed = vSize3D(midImp);
-
-				if (midSpeed <= kLeapImpulse)
-					highT = midT;
-				else
-					lowT = midT;
-			}
-
-			bestT = highT;
-			break;
+			PitchZ = 0.48f; // Slightly higher initial climb for elevated platforms
 		}
+		else if (MoveDelta.z < -64.0f)
+		{
+			PitchZ = 0.22f;
+		}
+
+		OutAimDirection = FlatDir + (UP_VECTOR * PitchZ);
+		vNormalizeVector(&OutAimDirection);
+		return true;
 	}
 
-	if (bestT < 0.0f)
-		return false;
+	// 2. IN MID-AIR: Only trigger a second Leap/Blink if LaunchTarget is out of natural ballistic reach
+	Vector IdealVelXY = ZERO_VECTOR;
+	float TimeToLand = 0.0f;
+	const bool bCanReachHeight = ComputeIdealAirVelocityXY(Start, CurrentVel, LaunchTarget, IdealVelXY, TimeToLand);
 
-	// 4. COMPUTE FINAL UNIT AIM VECTOR
-	const Vector FinalImpulse = ComputeRequiredImpulse(MoveDelta, BaseVelocity, bestT);
-	const float FinalSpeed = vSize3D(FinalImpulse);
+	const float MaxNaturalAirSpeed = bIsFadeBlink ? 650.0f : 600.0f;
+	const bool bWithinNaturalReach = bCanReachHeight && (vSize2D(IdealVelXY) <= MaxNaturalAirSpeed);
 
-	if (fNearlyEqual(FinalSpeed, 0.0f))
+	if (bWithinNaturalReach)
 	{
 		return false;
 	}
 
-	OutAimDirection = vGetNormalized(FinalImpulse);
+	if (!bIsFadeBlink && CurrentVel.z > 90.0f)
+	{
+		return false;
+	}
+
+	const float PitchZ = (MoveDelta.z > 24.0f) ? 0.52f : 0.28f;
+	OutAimDirection = FlatDir + (UP_VECTOR * PitchZ);
+	vNormalizeVector(&OutAimDirection);
 	return true;
 }
