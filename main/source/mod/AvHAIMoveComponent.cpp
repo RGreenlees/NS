@@ -367,6 +367,7 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 	NextFrameMovementInput.bShouldCrouch = !bIsOnGround;
 
 	Vector FlatDir = vGetNormalized2D(Target - Start);
+
 	if (vSize2D(FlatDir) <= 0.01f)
 	{
 		FlatDir = vGetNormalized2D(OwningAIPlayer->GetAimDirection());
@@ -379,6 +380,7 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 	{
 		const Vector FloorLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
 		const bool bFloorHighEnough = (FloorLocation.z >= Target.z - 24.0f);
+
 		bHasReachedPlatform = bFloorHighEnough &&
 			AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, Target, Vector(16.0f, 16.0f, 32.0f));
 	}
