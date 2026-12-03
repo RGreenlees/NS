@@ -208,6 +208,7 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 			if (BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_PREPARING
 				|| BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
 			{
+				OwningAIPlayer->LookAt(CurrentPathNode->ToLocation);
 				// TODO: Add some kind of waiting behaviour here. Looking around or something.
 				return EAINavMoveResult::NAV_MOVE_SUCCESS;
 			}
