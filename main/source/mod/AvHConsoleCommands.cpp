@@ -1482,6 +1482,26 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
+	else if (FStrEq(pcmd, "bot_evolvelerk"))
+	{
+		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
+
+		for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
+		{
+			AvHAIPlayer* ThisBot = (*it);
+
+			if (!IsPlayerAlien(ThisBot->Edict) || !IsPlayerActiveInGame(ThisBot->Edict)) { continue; }
+
+			if (ThisBot->Player->GetResources() < BALANCE_VAR(kLerkCost))
+			{
+				ThisBot->Player->GiveResources(BALANCE_VAR(kLerkCost));
+			}
+
+			ThisBot->RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_LERK);
+		}
+
+		theSuccess = true;
+	}
 	else if (FStrEq(pcmd, "bot_debugobject"))
 	{
 		edict_t* ListenEdict = INDEXENT(1);
@@ -1531,22 +1551,35 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
-	else if (FStrEq(pcmd, "testleap"))
+	else if (FStrEq(pcmd, "testflight"))
 	{
-		edict_t* ListenEdict = INDEXENT(1);
+		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
-		if (!FNullEnt(ListenEdict))
+		if (AIPlayers.size() > 0)
 		{
-			vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
+			Vector ProjectedLocation = AIMESH_ProjectPointToNavmesh(EAINavMeshIndex::NAV_MESH_REGULAR, theAvHPlayer->pev->origin, Vector(50.0f, 100.0f, 50.0f));
 
-			if (AIPlayers.size() > 0)
+			if (vIsZero(ProjectedLocation))
 			{
-				Vector LeapDir = ZERO_VECTOR;
-				const bool bShouldLeap = AIPlayers[0]->MoveComponent.EvaluateShouldLeap(ListenEdict->v.origin, LeapDir);
+				ProjectedLocation = UTIL_GetFloorUnderEntity(theAvHPlayer->edict());
+			}
 
-				if (bShouldLeap)
+			if (!vIsZero(ProjectedLocation))
+			{
+				AvHAIPlayer* Bot = AIPlayers[0];
+
+				if (Bot && Bot->IsValid())
 				{
-					UTIL_DrawLine(ListenEdict, AIPlayers[0]->GetLocation(), AIPlayers[0]->GetLocation() + LeapDir * 100.0f, 10.0f);
+					AvHAIPath Path;
+
+					const bool bSuccess = AINAV_FindPathClosestToPoint(GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK), Bot->GetLocation(), ProjectedLocation, &Path, 100.0f);
+
+					if (bSuccess)
+					{
+						AINAV_AdjustPathForFlight(&Path);
+
+						AINAV_DrawPath(&Path, 20.0f);
+					}
 				}
 			}
 		}

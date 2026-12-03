@@ -45,17 +45,19 @@ void AvHAIViewComponent::BotUpdateDesiredViewRotation()
 		return;
 	}
 
-	edict_t* Edict = OwningAIPlayer->Edict;
+	const edict_t* Edict = OwningAIPlayer->Edict;
 
 	Vector ViewDelta = InterpolatingViewTarget - CurrentInterpolatedView;
 
 	vClampViewAngles(ViewDelta);
 
-	float MaxViewDelta = fmaxf(fabsf(ViewDelta.y), fabsf(ViewDelta.x));
+	const float MaxViewDelta = fmaxf(fabsf(ViewDelta.y), fabsf(ViewDelta.x));
 
-	float motion_tracking_skill = (IsPlayerMarine(Edict)) ? OwningAIPlayer->BotSkillSettings.marine_bot_motion_tracking_skill : OwningAIPlayer->BotSkillSettings.alien_bot_motion_tracking_skill;
-	float bot_view_speed = (IsPlayerMarine(Edict)) ? OwningAIPlayer->BotSkillSettings.marine_bot_view_speed : OwningAIPlayer->BotSkillSettings.alien_bot_view_speed;
-	float bot_aim_skill = (IsPlayerMarine(Edict)) ? OwningAIPlayer->BotSkillSettings.marine_bot_aim_skill : OwningAIPlayer->BotSkillSettings.alien_bot_aim_skill;
+	const bool bIsPlayerMarine = IsPlayerMarine(Edict);
+
+	const float motion_tracking_skill = (bIsPlayerMarine) ? OwningAIPlayer->BotSkillSettings.marine_bot_motion_tracking_skill : OwningAIPlayer->BotSkillSettings.alien_bot_motion_tracking_skill;
+	const float bot_view_speed = (bIsPlayerMarine) ? OwningAIPlayer->BotSkillSettings.marine_bot_view_speed : OwningAIPlayer->BotSkillSettings.alien_bot_view_speed;
+	const float bot_aim_skill = (bIsPlayerMarine) ? OwningAIPlayer->BotSkillSettings.marine_bot_aim_skill : OwningAIPlayer->BotSkillSettings.alien_bot_aim_skill;
 
 	ViewInterpolationSpeed = (MaxViewDelta >= 45.0f)
 		? 350.0f
@@ -74,8 +76,8 @@ void AvHAIViewComponent::BotUpdateDesiredViewRotation()
 			? frandrange(5.0f, 10.0f)
 			: (MaxViewDelta >= 5.0f) ? frandrange(2.0f, 5.0f) : 0.0f;
 
-		const float xOffset = AimOffset * (randbool()) ? -1.0f : 1.0f;
-		const float yOffset = AimOffset * (randbool()) ? -1.0f : 1.0f;
+		const float xOffset = AimOffset * (randbool() ? -1.0f : 1.0f);
+		const float yOffset = AimOffset * (randbool() ? -1.0f : 1.0f);
 
 		InterpolatingViewTarget.x += xOffset;
 		InterpolatingViewTarget.y += yOffset;

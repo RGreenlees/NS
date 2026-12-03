@@ -125,6 +125,7 @@ struct AvHAIMoveComponent
 	bool NewRidePlatformMove(AvHAIPath* Path, const edict_t* Platform, const Vector& DesiredStop);
 	bool NewPhaseGateMove(AvHAIPath* Path);
 	bool NewLeapMove(AvHAIPath* Path);
+	bool NewFlightMove(AvHAIPath* Path);
 	bool NewWallClimbMove(AvHAIPath* Path);
 	bool NewBlinkClimbMove(AvHAIPath* Path);
 

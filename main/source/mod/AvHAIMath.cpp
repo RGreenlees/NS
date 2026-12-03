@@ -431,22 +431,19 @@ char* vToString(const Vector& v1)
 	return Result;
 }
 
+void vNormalizeAngles(Vector& Angles)
+{
+	while (Angles.x > 180.0f) { Angles.x -= 360.0f; }
+	while (Angles.x < -180.0f) { Angles.x += 360.0f; }
+
+	while (Angles.y > 180.0f) { Angles.y -= 360.0f; }
+	while (Angles.y < -180.0f) { Angles.y += 360.0f; }
+}
+
 void vClampViewAngles(Vector& ViewAngles)
 {
-	while (ViewAngles.x > 180.0f)
-	{
-		ViewAngles.x -= 360.0f;
-	}
-
-	while (ViewAngles.y < -180.0f)
-	{
-		ViewAngles.y += 360.0f;
-	}
-
-	while (ViewAngles.y > 180.0f)
-	{
-		ViewAngles.y -= 360.0f;
-	}
+	vNormalizeAngles(ViewAngles);
+	ViewAngles.x = clampf(ViewAngles.x, -89.0f, 89.0f);
 }
 
 bool fNearlyEqual(const float f1, const float f2)

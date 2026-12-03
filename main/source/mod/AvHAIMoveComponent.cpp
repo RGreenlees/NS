@@ -344,8 +344,25 @@ void AvHAIMoveComponent::AddMovementTask(AvHAIMoveTask& NewTask)
 	MovementTasks.push_back(NewTask);
 }
 
+bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
+{
+	if (!Path || !Path->IsValidPath()) { return false; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
+	NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
+	NextFrameMovementInput.bSnapView = true;
+
+	NextFrameMovementInput.VelocityOverride = vGetNormalized(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation()) * 100.0f;
+
+	return true;
+}
+
 bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 {
+	if (!Path || !Path->IsValidPath()) { return false; }
+
 	const bool bIsSkulk = IsPlayerSkulk(OwningAIPlayer->Edict);
 	const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
 
@@ -431,7 +448,9 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 		{
 			// Blend down toward a controlled landing speed (~180 u/s toward Target, or stop if already on it)
 			const Vector DesiredLandingVel = (HorizontalDistance > 24.0f) ? (FlatDir * 180.0f) : ZERO_VECTOR;
+
 			Vector GuidedVel;
+
 			GuidedVel.x = CurrentVelocity.x + (DesiredLandingVel.x - CurrentVelocity.x) * 0.30f;
 			GuidedVel.y = CurrentVelocity.y + (DesiredLandingVel.y - CurrentVelocity.y) * 0.30f;
 			GuidedVel.z = CurrentVelocity.z;
@@ -593,6 +612,9 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 			break;
 		case EAINavMovementFlag::NAV_FLAG_LEAP:
 			bMadeMove = NewLeapMove(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_FLY:
+			bMadeMove = NewFlightMove(Path);
 			break;
 		default:
 			bMadeMove = NewGroundMove(Path);

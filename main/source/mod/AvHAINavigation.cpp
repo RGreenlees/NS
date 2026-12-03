@@ -411,7 +411,7 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 
 				if (Hit.fAllSolid || (Hit.flFraction < 1.0f && vDist3DSq(Hit.vecEndPos, ToLocation) > sqrf(MaxAcceptableDistance)))
 				{
-					return DT_FAILURE;
+					return false;
 				}
 				else
 				{
@@ -475,8 +475,6 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 		NextPathNode.ToNavMeshLocation.z = dtStraightPath[nIndex++];
 		NextPathNode.ToNavMeshLocation.y = -dtStraightPath[nIndex++];
 
-		// Since GoldSrc uses AABB for collision detection, and Detour assumes a cylinder, give it some extra breathing space where possible
-		NextPathNode.ToNavMeshLocation = AIMESH_AdjustPointAwayFromNavWall(NavProfile, NextPathNode.ToNavMeshLocation, 16.0f);
 		NextPathNode.ToFloorLocation = UTIL_FindFloor(NextPathNode.ToNavMeshLocation);
 
 		dtPolyRef NearestPoly = AIMESH_GetNearestPolyOnNavMesh(NavProfile, NextPathNode.ToNavMeshLocation);
@@ -555,10 +553,239 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 		ResultPath->PathNodes.push_back(FinalSwimBit);
 	}
 
+	for (int32 i = 0; i < ResultPath->GetPathSize() - 1; i++)
+	{
+		AvHAIPathNode* CurrentNode = ResultPath->GetNodeAtIndex_Mutable(i);
+		AvHAIPathNode* NextNode = ResultPath->GetNodeAtIndex_Mutable(i + 1);
+
+		const EAINavMovementFlag AdjustFlags = (EAINavMovementFlag::NAV_FLAG_WALK | EAINavMovementFlag::NAV_FLAG_CROUCH);
+
+		if (!CurrentNode->HasMovementFlag(AdjustFlags)) { continue; }
+		if (!NextNode || !NextNode->HasMovementFlag(AdjustFlags)) { continue; }
+
+		const float CurrentZ = CurrentNode->ToLocation.z;
+		CurrentNode->ToLocation = AIMESH_AdjustPointAwayFromNavWall(NavProfile, CurrentNode->ToLocation, NextNode->ToLocation, 56.0f);
+
+		CurrentNode->ToLocation.z = CurrentZ;
+		NextNode->FromLocation = CurrentNode->ToLocation;
+	}
+
+	if (NavProfile->bFlyingProfile)
+	{
+		AINAV_AdjustPathForFlight(ResultPath);
+	}
+
 	ResultPath->DesiredDestination = ToLocation;
 	ResultPath->UsedNavMesh = NavProfile->MeshIndex;
 
 	return true;
+}
+
+// Finds the highest valid aerial position above TargetPoint (up to MaxHeight)
+// that has clear ceiling space and clean head_hull LOS from TraceFrom.
+Vector AINAV_FindHighestSuccessfulTracePoint(
+	const Vector& TraceFrom,
+	const Vector& TargetPoint,
+	const Vector& NextPoint,
+	const float IterationStep = 10.0f,
+	const float MinIdealHeight = 50.0f,
+	const float MaxHeight = 200.0f)
+{
+	Vector CurrentHighest = ZERO_VECTOR;
+	bool bFoundInitialPoint = false;
+
+	int NumIterations = static_cast<int>(ceilf(MaxHeight / IterationStep));
+	Vector CurrentTarget = TargetPoint;
+
+	// Nudge the upward ceiling check slightly off the floor so it doesn't start in solid
+	Vector CeilingTraceStart = TargetPoint + Vector(0.0f, 0.0f, 2.0f);
+
+	for (int i = 0; i <= NumIterations; ++i)
+	{
+		const float AddedHeight = CurrentTarget.z - TargetPoint.z;
+
+		// 1. Ensure there is no solid ceiling/brush between the floor node and CurrentTarget
+		if (i > 0 && !UTIL_QuickTrace(nullptr, CeilingTraceStart, CurrentTarget))
+		{
+			break;
+		}
+
+		// 2. Check if the Lerk's hull can fly directly from TraceFrom to CurrentTarget
+		if (!UTIL_QuickHullTrace(nullptr, TraceFrom, CurrentTarget, head_hull, false))
+		{
+			// If we already found a valid height earlier and just hit a doorframe/ceiling overhang, stop climbing
+			if (bFoundInitialPoint)
+			{
+				break;
+			}
+		}
+		else
+		{
+			bFoundInitialPoint = true;
+
+			// Prefer points that also maintain clean LOS to the following segment (NextPoint),
+			// or accept if we've reached at least MinIdealHeight and no NextPoint constraint fails.
+			bool bClearToNext = vIsZero(NextPoint) || UTIL_QuickHullTrace(nullptr, CurrentTarget, NextPoint, head_hull, false);
+
+			if (bClearToNext || AddedHeight >= MinIdealHeight)
+			{
+				CurrentHighest = CurrentTarget;
+			}
+		}
+
+		CurrentTarget.z += IterationStep;
+	}
+
+	return CurrentHighest;
+}
+
+void AINAV_AdjustPathForFlight(AvHAIPath* Path)
+{
+	if (!Path || Path->PathNodes.size() <= 1) { return; }
+
+	AvHAIPathList& InputPath = Path->PathNodes;
+
+	AvHAIPathList RefinedPath;
+	RefinedPath.reserve(InputPath.size());
+
+	Vector PrevLoc = InputPath.front().FromLocation;
+
+	for (size_t i = 0; i < InputPath.size(); ++i)
+	{
+		const AvHAIPathNode& CurrNode = InputPath[i];
+
+		// Do not elevate or shortcut across crouch segments (vents/low ducts) or the final destination segment
+		bool bIsCrouch = (CurrNode.HasMovementFlag(EAINavMovementFlag::NAV_FLAG_CROUCH));
+		bool bIsLastNode = (i + 1 >= InputPath.size());
+
+		if (bIsCrouch || bIsLastNode)
+		{
+			AvHAIPathNode NewNode = CurrNode;
+			NewNode.FromLocation = PrevLoc;
+			PrevLoc = NewNode.ToLocation;
+			NewNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
+			RefinedPath.push_back(NewNode);
+			continue;
+		}
+
+		Vector SegDelta = CurrNode.ToLocation - PrevLoc;
+		float Dist = SegDelta.Length();
+		Vector Dir = (Dist > 0.01f) ? (SegDelta / Dist) : ZERO_VECTOR;
+		float StepSize = Dist * 0.1f;
+
+		// Find the furthest look-ahead node (up to MaxLookAheadNodes) before hitting a crouch/vent section or end of path
+		size_t MaxLookAheadIdx = i + 1;
+		int NodesLookedAhead = 0;
+
+		while (NodesLookedAhead < 10 && (MaxLookAheadIdx + 1) < InputPath.size())
+		{
+			// Stop look-ahead before entering a crouch/vent segment so we don't skip past the vent entrance
+			if (InputPath[MaxLookAheadIdx].MovementFlag == EAINavMovementFlag::NAV_FLAG_CROUCH ||
+				InputPath[MaxLookAheadIdx + 1].MovementFlag == EAINavMovementFlag::NAV_FLAG_CROUCH)
+			{
+				break;
+			}
+
+			MaxLookAheadIdx++;
+			NodesLookedAhead++;
+		}
+
+		bool bSkippedAhead = false;
+
+		// Work backwards from the furthest look-ahead node to take the longest safe shortcut
+		for (size_t TargetIdx = MaxLookAheadIdx; TargetIdx > i + 1; --TargetIdx)
+		{
+			const AvHAIPathNode& TargetNode = InputPath[TargetIdx];
+
+			Vector TracePoint = ZERO_VECTOR;
+			Vector TraceFrom = PrevLoc;
+			int BestStep = 0;
+
+			// Slide along the current segment (0% to 90%) to find the earliest takeoff point with clear LOS
+			for (int CurrStep = 0; CurrStep < 10; ++CurrStep)
+			{
+				// Nudge +10 units in Z so head_hull doesn't scrape the floor at takeoff
+				TraceFrom = (PrevLoc + Vector(0.0f, 0.0f, 10.0f)) + (Dir * (StepSize * CurrStep));
+
+				TracePoint = AINAV_FindHighestSuccessfulTracePoint(
+					TraceFrom,
+					TargetNode.FromLocation,
+					TargetNode.ToLocation,
+					10.0f,          // IterationStep (10 units is 2x faster than 5 units with same accuracy)
+					50.0f          // MinIdealHeight
+				);
+
+				if (!vIsZero(TracePoint))
+				{
+					BestStep = CurrStep;
+					break;
+				}
+			}
+
+			if (!vIsZero(TracePoint))
+			{
+				// Only emit a takeoff stub segment if we actually moved forward along the current segment
+				if (BestStep > 0 && vDist3D(PrevLoc, TraceFrom) > 8.0f)
+				{
+					AvHAIPathNode StubNode = CurrNode;
+					StubNode.FromLocation = PrevLoc;
+					StubNode.ToLocation = TraceFrom;
+					StubNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
+					PrevLoc = StubNode.ToLocation;
+					StubNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
+					RefinedPath.push_back(StubNode);
+				}
+
+				// Emit the elevated shortcut flight segment directly to TracePoint
+				AvHAIPathNode ShortcutNode = CurrNode;
+				ShortcutNode.FromLocation = PrevLoc;
+				ShortcutNode.ToLocation = TracePoint;
+				ShortcutNode.ToFloorLocation = TargetNode.FromFloorLocation;
+				ShortcutNode.ToNavMeshLocation = TargetNode.FromNavMeshLocation;
+				ShortcutNode.ToMeshPoly = TargetNode.FromMeshPoly;
+				ShortcutNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
+				ShortcutNode.RequiredClimbZ = 0.0f;
+
+				PrevLoc = ShortcutNode.ToLocation;
+				ShortcutNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
+				RefinedPath.push_back(ShortcutNode);
+
+				// Advance outer loop so the next iteration processes TargetNode starting from TracePoint
+				i = TargetIdx - 1;
+				bSkippedAhead = true;
+				break;
+			}
+		}
+
+		// If no multi-node shortcut was possible, still try to elevate the end of the current single segment
+		if (!bSkippedAhead)
+		{
+			Vector NextPt = (i + 1 < InputPath.size()) ? InputPath[i + 1].ToLocation : ZERO_VECTOR;
+			Vector ElevatedTo = AINAV_FindHighestSuccessfulTracePoint(
+				PrevLoc + Vector(0.0f, 0.0f, 10.0f),
+				CurrNode.ToLocation,
+				NextPt,
+				10.0f,
+				30.0f
+			);
+
+			AvHAIPathNode NewNode = CurrNode;
+			NewNode.FromLocation = PrevLoc;
+			if (!vIsZero(ElevatedTo))
+			{
+				NewNode.ToLocation = ElevatedTo;
+				NewNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
+				NewNode.RequiredClimbZ = 0.0f;
+			}
+
+			PrevLoc = NewNode.ToLocation;
+			NewNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
+			RefinedPath.push_back(NewNode);
+		}
+	}
+
+	Path->PathNodes = std::move(RefinedPath);
+	Path->CurrentNodeIndex = 0;
 }
 
 edict_t* AINAV_GetMovementObjectForPathNode(const NavAgentProfile* NavProfile, AvHAIPathNode* PathNode)

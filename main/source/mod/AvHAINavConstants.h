@@ -707,6 +707,7 @@ inline void PopulateBaseAgentProfiles()
 
 	// Lerk agent profile
 	NavAgentProfile NewProfile3;
+	NewProfile3.bFlyingProfile = true;
 	NewProfile3.MeshIndex = EAINavMeshIndex::NAV_MESH_REGULAR;
 	NewProfile3.AgentStandHullIndex = head_hull;
 	NewProfile3.AgentCrouchHullIndex = head_hull;

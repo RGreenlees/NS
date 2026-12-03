@@ -417,7 +417,7 @@ bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
 
 	float AimDot = vDotProduct2D(AimDir, TargetAimDir);
 
-	if (AimDot >= 0.95f)
+	if (AimDot >= 0.90f)
 	{
 		LastUseTime = gpGlobals->time;
 

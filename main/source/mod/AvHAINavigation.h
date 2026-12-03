@@ -358,6 +358,7 @@ Vector AINAV_GetLadderMountPoint(const edict_t* MountLadder, const Vector StartP
 Vector AINAV_AdjustPointForPathfinding(const NavAgentProfile* NavProfile, const Vector& Point);
 
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance);
+void AINAV_AdjustPathForFlight(AvHAIPath* Path);
 
 edict_t* AINAV_GetMovementObjectForPathNode(const NavAgentProfile* NavProfile, AvHAIPathNode* PathNode);
 

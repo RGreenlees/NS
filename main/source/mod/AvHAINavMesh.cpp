@@ -766,7 +766,7 @@ EAINavArea AIMESH_GetNavAreaAtLocation(const NavAgentProfile* NavProfile, const 
 	return EAINavArea::NAV_AREA_NULL;
 }
 
-Vector AIMESH_AdjustPointAwayFromNavWall(const NavAgentProfile* NavProfile, const Vector& Location, const float MaxDistanceFromWall)
+/*Vector AIMESH_AdjustPointAwayFromNavWall(const NavAgentProfile* NavProfile, const Vector& Location, const float MaxDistanceFromWall)
 {
 	if (!NavProfile) { return Location; }
 
@@ -816,6 +816,133 @@ Vector AIMESH_AdjustPointAwayFromNavWall(const NavAgentProfile* NavProfile, cons
 	}
 
 	return Location;
+}*/
+
+Vector AIMESH_AdjustPointAwayFromNavWall(
+	const NavAgentProfile* NavProfile,
+	const Vector& Location,
+	const Vector& NextLocation,
+	const float DesiredClearance)
+{
+	if (!NavProfile || DesiredClearance <= 0.0f) { return Location; }
+
+	const NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(NavProfile->MeshIndex);
+	if (!FoundMesh || !FoundMesh->NavQueryRef) { return Location; }
+
+	const dtQueryFilter* NavFilter = &NavProfile->Filters;
+	dtNavMeshQuery* NavQuery = FoundMesh->NavQueryRef;
+
+	float dtLocation[3] = { 0.0f, 0.0f, 0.0f };
+	UTIL_VecGoldSrcToDetour(Location, dtLocation);
+
+	float dtSearchExtents[3] = { 16.0f, 16.0f, 16.0f };
+	float dtNearestPoint[3] = { 0.0f, 0.0f, 0.0f };
+	dtPolyRef StartPoly = 0;
+
+	if (!dtStatusSucceed(NavQuery->findNearestPoly(dtLocation, dtSearchExtents, NavFilter, &StartPoly, dtNearestPoint)) || !StartPoly)
+	{
+		return Location;
+	}
+
+	float HitDist = 0.0f;
+	float HitPos[3] = { 0.0f, 0.0f, 0.0f };
+	float HitNorm[3] = { 0.0f, 0.0f, 0.0f };
+
+	dtStatus WallStatus = NavQuery->findDistanceToWall(StartPoly, dtLocation, DesiredClearance, NavFilter, &HitDist, HitPos, HitNorm);
+
+	// Already has enough clearance or query failed
+	if (!dtStatusSucceed(WallStatus) || HitDist >= DesiredClearance)
+	{
+		return Location;
+	}
+
+	// Flatten normal to 2D (Detour X/Z plane) and re-normalise so push distance is exact horizontally
+	float PushDir[3] = { dtLocation[0] - HitPos[0], 0.0f, dtLocation[2] - HitPos[2] };
+	const float LenSq = PushDir[0] * PushDir[0] + PushDir[2] * PushDir[2];
+	if (LenSq <= 1e-6f)
+	{
+		return Location;
+	}
+	const float InvLen = 1.0f / sqrtf(LenSq);
+	PushDir[0] *= InvLen;
+	PushDir[2] *= InvLen;
+
+	float MaxPushDist = DesiredClearance - HitDist;
+
+	// 1. Clamp MaxPushDist using a navmesh raycast so we never push through an opposite wall in tight corridors
+	float TargetEnd[3] = {
+		dtLocation[0] + PushDir[0] * MaxPushDist,
+		dtLocation[1],
+		dtLocation[2] + PushDir[2] * MaxPushDist
+	};
+
+	float RayT = 0.0f;
+	float RayHitNormal[3] = { 0.0f, 0.0f, 0.0f };
+	dtPolyRef RayPolys[32];
+	int RayPolyCount = 0;
+
+	if (dtStatusSucceed(NavQuery->raycast(StartPoly, dtLocation, TargetEnd, NavFilter, &RayT, RayHitNormal, RayPolys, &RayPolyCount, 32)))
+	{
+		// RayT is [0..1] if it hit a navmesh edge before reaching TargetEnd
+		if (RayT < 1.0f)
+		{
+			// Leave a small safety margin (e.g. 2 units) from the opposite wall
+			MaxPushDist = dtMax(0.0f, (MaxPushDist * RayT) - 2.0f);
+		}
+	}
+
+	if (MaxPushDist <= 0.1f)
+	{
+		return Location;
+	}
+
+	const Vector PushDirGoldSrc = UTIL_VecDetourToGoldSrc(PushDir);
+
+	// Helper lambda to verify both the push path and LOS to NextLocation are clear
+	auto IsAdjustedPointValid = [&](const Vector& Candidate) -> bool
+		{
+			// Ensure the step from original point to adjusted point is clear
+			if (!AIMESH_QuickTraceNavLine(NavProfile, Location, Candidate, Vector(5.0f, 5.0f, 50.0f)))
+			{
+				return false;
+			}
+			// Ensure we didn't push the point behind a wall blocking the next waypoint
+			if (!AIMESH_QuickTraceNavLine(NavProfile, Candidate, NextLocation, Vector(5.0f, 5.0f, 50.0f)))
+			{
+				return false;
+			}
+			return true;
+		};
+
+	// Fast path: full clamped distance works without breaking LOS
+	const Vector FullCandidate = Location + (PushDirGoldSrc * MaxPushDist);
+	if (IsAdjustedPointValid(FullCandidate))
+	{
+		return FullCandidate;
+	}
+
+	// 2. Binary search for the furthest valid push distance that keeps nav LOS to NextLocation
+	float Low = 0.0f;
+	float High = MaxPushDist;
+	Vector BestLocation = Location;
+
+	for (int i = 0; i < 5; ++i)
+	{
+		const float Mid = (Low + High) * 0.5f;
+		const Vector Candidate = Location + (PushDirGoldSrc * Mid);
+
+		if (IsAdjustedPointValid(Candidate))
+		{
+			BestLocation = Candidate;
+			Low = Mid;
+		}
+		else
+		{
+			High = Mid;
+		}
+	}
+
+	return BestLocation;
 }
 
 bool AIMESH_QuickTraceNavLine(const NavAgentProfile* NavProfile, const Vector StartLocation, const Vector EndLocation, Vector MaxAcceptableExtents)
