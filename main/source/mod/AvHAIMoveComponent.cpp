@@ -1991,6 +1991,8 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		return MoveToWithoutNav(CurrentPathNode->ToLocation) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 	}
 
+	// Platform will not need to be triggered again, either because it is at our current stop and about to depart, or it will
+	// pass by our desired stop and we have to get on as it passes by. In either case, we can just move to the platform and board it.
 	if (!AIMAP_PlatformNeedsActivating(ActiveNavProfile, PlatformHandle, CurrentPathNode->FromLocation, CurrentPathNode->ToLocation))
 	{
 		if (AIMAP_CanBoardPlatform(ActiveNavProfile, Platform, CurrentPathNode->FromNavMeshLocation, DesiredStartStop.StopLocation))
@@ -2012,8 +2014,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		}
 	}
 
+	// Platform will need to be triggered again at some point before we can embark.
+
 	const DynamicMapObjectStop* CurrentStop = Platform->GetCurrentStop();
 
+	// Platform is stopped at our desired embark stop. Check if there is a trigger we can activate while on the platform
 	if (CurrentStop && vEquals(CurrentStop->StopLocation, DesiredStartStop.StopLocation))
 	{
 		const DynamicMapObjectHandle PlatTriggerHandle = AIMAP_GetTriggerReachableFromPlatform(PlatformHandle, CurrentPathNode->FromLocation.z + 32.0f, DesiredStartStop.StopLocation);
@@ -2026,12 +2031,45 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		}
 	}
 
+	// Platform is NOT stopped at our desired embark stop. It could be stopped elsewhere, or moving to our desired stop or a different one.
+	// Either way, we will need to trigger it again before we can get on board.
+
 	const DynamicMapObjectHandle BestTriggerHandle = AIMAP_GetBestTriggerForObject(ActiveNavProfile, PlatformHandle, BotLocation);
 
 	const DynamicMapObject* BestTrigger = BestTriggerHandle.GetObjectRef();
 
 	if (BestTrigger)
 	{
+		const DynamicMapObjectStop* NextStop = Platform->GetNextStop();
+
+		// We need to do a check to ensure that standing by the trigger won't cause us to block the platform.
+		if (NextStop && Platform->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		{
+			const Vector TriggerLocation = AIMAP_GetButtonFloorLocation(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), BestTrigger->Edict);
+
+			if (!vIsZero(TriggerLocation))
+			{
+				const Vector PlatformMinPosition = NextStop->StopLocation - (Platform->Edict->v.size * 0.5f);
+				const Vector PlatformMaxPosition = NextStop->StopLocation + (Platform->Edict->v.size * 0.5f);
+
+				const bool bInTheWay = vPointOverlaps2D(TriggerLocation, PlatformMinPosition, PlatformMaxPosition);
+
+				if (bInTheWay)
+				{
+					AvHAIMoveTask NewDestinationTask;
+
+					const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
+
+					if (bSuccess)
+					{
+						AddMovementTask(NewDestinationTask);
+					}
+
+					return bSuccess;
+				}
+			}
+		}
+
 		AvHAIMoveTask NewDestinationTask;
 
 		const bool bSuccess = AINAV_AddTriggerMovementTask(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->ToLocation, BestTrigger->Edict, Platform->Edict, NewDestinationTask);
@@ -3070,26 +3108,31 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 
 	const EAIAttackResult AttackResult = OwningAIPlayer->PerformAttackLOSCheck(DesiredWeapon, MoveTask->TaskTarget);
 
-	if (AttackResult != EAIAttackResult::ATTACK_SUCCESS)
+	if (AttackResult == EAIAttackResult::ATTACK_SUCCESS)
 	{
-		if (!MoveTask->HasPath() || MoveTask->TaskPath.UsedNavMesh != ActiveNavProfile->MeshIndex)
+		OwningAIPlayer->ShootTarget(MoveTask->TaskTarget, DesiredWeapon);
+
+		// We will stop moving to break the target if it is in order to activate a trigger of some kind.
+		// This means that if the breakable is actually just blocking our path, we will keep moving while attacking
+		if (IsMeleeWeapon(DesiredWeapon) || (!FNullEnt(MoveTask->TriggerToActivate) && MoveTask->TaskTarget != MoveTask->TriggerToActivate))
 		{
-			const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
-
-			const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
-
-			if (!bSuccess)
-			{
-				return EAINavMoveResult::NAV_MOVE_NOPATH;
-			}
+			return EAINavMoveResult::NAV_MOVE_SUCCESS;
 		}
-
-		return FollowPath(&MoveTask->TaskPath);
 	}
 
-	OwningAIPlayer->ShootTarget(MoveTask->TaskTarget, DesiredWeapon);
+	if (!MoveTask->HasPath() || MoveTask->TaskPath.UsedNavMesh != ActiveNavProfile->MeshIndex)
+	{
+		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-	return EAINavMoveResult::NAV_MOVE_SUCCESS;
+		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
+
+		if (!bSuccess)
+		{
+			return EAINavMoveResult::NAV_MOVE_NOPATH;
+		}
+	}
+
+	return FollowPath(&MoveTask->TaskPath);
 }
 
 EAINavMoveResult AvHAIMoveComponent::ProgressMovementTasks()
@@ -3474,13 +3517,31 @@ bool AvHAIMoveComponent::IsMovementTaskComplete(const AvHAIMoveTask* Task)
 	{
 		if (Task->RelatedPathData.HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
 		{
-			const DynamicMapObjectHandle PlatformRef = AIMAP_GetDynamicObjectByEdict(Task->TriggerToActivate);
+			const DynamicMapObjectHandle PlatformHandle = AIMAP_GetDynamicObjectByEdict(Task->TriggerToActivate);
 
-			if (PlatformRef.IsValid())
+			const DynamicMapObject* PlatformRef = PlatformHandle.GetObjectRef();
+
+			if (PlatformRef)
 			{
-				if (!AIMAP_PlatformNeedsActivating(Task->NavProfile, PlatformRef, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation))
+				if (!AIMAP_PlatformNeedsActivating(Task->NavProfile, PlatformHandle, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation))
 				{
 					return true;
+				}
+
+				const DynamicMapObjectStop* NextStop = PlatformRef->GetNextStop();
+
+				// We need to do a check to ensure that standing by the trigger won't cause us to block the platform. Abort the task if we are going to get squished by it.
+				if (NextStop && PlatformRef->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+				{
+					const Vector PlatformMinPosition = NextStop->StopLocation - (PlatformRef->Edict->v.size * 0.5f);
+					const Vector PlatformMaxPosition = NextStop->StopLocation + (PlatformRef->Edict->v.size * 0.5f);
+
+					const bool bInTheWay = vPointOverlaps2D(Task->TaskLocation, PlatformMinPosition, PlatformMaxPosition);
+
+					if (bInTheWay)
+					{
+						return true;
+					}
 				}
 			}
 		}

@@ -156,6 +156,7 @@ struct AvHAIPlayer
 	void LookAt(const edict_t* Target, const bool bSnapView = false);
 	inline bool IsObjectInFOV(const edict_t* Object) const;
 	inline bool CanSeeObject(const edict_t* Object) const;
+	Vector GetPointOnEdictWithLOS(const edict_t* Object);
 	bool UseObject(edict_t* Object, bool bUseContinuously = false);
 	void DropWeapon();
 	void ReloadWeapon();

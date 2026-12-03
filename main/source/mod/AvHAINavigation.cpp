@@ -1149,6 +1149,28 @@ bool AINAV_CheckPlatformForMovementTasks(const NavAgentProfile* NavProfile, cons
 
 			if (TriggerRef)
 			{
+				// Do NOT try to use a trigger which is in the way of the platform's next stop, as this will cause the bot to get squished most likely
+				if (PlatformRef->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+				{
+					if (const DynamicMapObjectStop* NextStop = PlatformRef->GetNextStop())
+					{
+						const Vector TriggerLocation = AIMAP_GetButtonFloorLocation(NavProfile, ImpactedPathNode->FromLocation, TriggerRef->Edict);
+
+						if (!vIsZero(TriggerLocation))
+						{
+							const Vector PlatformMinPosition = NextStop->StopLocation - (Platform->v.size * 0.5f);
+							const Vector PlatformMaxPosition = NextStop->StopLocation + (Platform->v.size * 0.5f);
+
+							const bool bInTheWay = vPointOverlaps2D(TriggerLocation, PlatformMinPosition, PlatformMaxPosition);
+
+							if (bInTheWay)
+							{
+								return false;
+							}
+						}
+					}
+				}
+
 				return AINAV_AddTriggerMovementTask(NavProfile, ImpactedPathNode->FromLocation, ImpactedPathNode->ToLocation, TriggerRef->Edict, PlatformRef->Edict, NewMoveTask);
 			}
 		}

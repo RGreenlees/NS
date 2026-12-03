@@ -37,8 +37,8 @@ Vector UTIL_FindFloor(const Vector& CheckLocation, const edict_t* IgnoreEntity =
 // Returns the name of the supplied location on the map. This will be the same as what appears in the bottom left of the player's screen
 string UTIL_GetLocationName(Vector Location);
 
-Vector UTIL_GetClosestPointOnEntityToLocation(const Vector UserLocation, const edict_t* Entity);
-Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, const Vector EntityLocation);
+Vector UTIL_GetClosestPointOnEntityToLocation(const Vector UserLocation, const edict_t* Entity, float EntityScale = 1.0f);
+Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, const Vector EntityLocation, float EntityScale = 1.0f);
 
 Vector GetVisiblePointOnPlayerFromObserver(edict_t* Observer, edict_t* TargetPlayer);
 

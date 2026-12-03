@@ -102,9 +102,15 @@ bool vIsValid(const Vector& v1);
 char* vToString(const Vector& v1);
 
 // Clamps X to between -180 and +180 and Y to < 180
+void vNormalizeAngles(Vector& ViewAngles);
 void vClampViewAngles(Vector& ViewAngles);
 
 bool fNearlyEqual(const float f1, const float f2);
+
+inline float fLerp(float a, float b, float t)
+{
+	return a + t * (b - a);
+}
 
 // Returns the dot product of two unit vectors
 inline float vDotProduct(const Vector v1, const Vector v2) { return ((v1.x * v2.x) + (v1.y * v2.y) + (v1.z * v2.z)); }

@@ -373,6 +373,13 @@ void AvHAIPlayer::LookAt(const edict_t* Target, bool bSnapView)
 {
 	if (FNullEnt(Target)) { return; }
 
+	Vector VisiblePoint = ViewComponent.GetPointOnEdictWithLOS(Target);
+
+	if (vIsZero(VisiblePoint))
+	{
+		VisiblePoint = UTIL_GetCentreOfEntity(Target);
+	}
+
 	ViewComponent.DesiredLookTarget = UTIL_GetCentreOfEntity(Target);
 	ViewComponent.bSnapView = bSnapView;
 }
@@ -385,6 +392,11 @@ bool AvHAIPlayer::IsObjectInFOV(const edict_t* Object) const
 bool AvHAIPlayer::CanSeeObject(const edict_t* Object) const
 {
 	return ViewComponent.CanSeeObject(Object);
+}
+
+Vector AvHAIPlayer::GetPointOnEdictWithLOS(const edict_t* Object)
+{
+	return ViewComponent.GetPointOnEdictWithLOS(Object);
 }
 
 bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
@@ -413,9 +425,9 @@ bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
 	if (!bUseContinuously && ((gpGlobals->time - LastUseTime) < min_player_use_interval)) { return false; }
 
 	const Vector AimDir = GetAimDirection();
-	const Vector TargetAimDir = vGetNormalized2D(AimPoint - GetEyePosition());
+	const Vector TargetAimDir = vGetNormalized(AimPoint - GetEyePosition());
 
-	float AimDot = vDotProduct2D(AimDir, TargetAimDir);
+	float AimDot = vDotProduct(AimDir, TargetAimDir);
 
 	if (AimDot >= 0.90f)
 	{
@@ -825,8 +837,15 @@ void AvHAIPlayer::ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon)
 	}
 	else
 	{
-		LookAt(Target);
-		TargetAimDir = vGetNormalized(UTIL_GetCentreOfEntity(Target) - EyePosition);
+		Vector TargetLOSPoint = ViewComponent.GetPointOnEdictWithLOS(Target);
+
+		if (vIsZero(TargetLOSPoint))
+		{
+			TargetLOSPoint = UTIL_GetCentreOfEntity(Target);
+		}
+
+		LookAt(TargetLOSPoint);
+		TargetAimDir = vGetNormalized(TargetLOSPoint - EyePosition);
 	}
 
 	const Vector AimDir = GetAimDirection();
@@ -907,7 +926,7 @@ EAIAttackResult AvHAIPlayer::PerformAttackLOSCheck(const EAIWeaponId Weapon, con
 
 	const Vector BotLocation = GetLocation();
 	const Vector EyePosition = GetEyePosition();
-	const Vector TargetLocation = UTIL_GetClosestPointOnEntityToLocation(EyePosition, Target);
+	const Vector TargetLocation = UTIL_GetClosestPointOnEntityToLocation(EyePosition, Target, 0.8f);
 
 	// Add a LITTLE bit of give to avoid edge cases where the bot is a smidge out of range
 	float MaxWeaponRange = GetMaxIdealWeaponRange(Weapon) - 5.0f;
@@ -943,29 +962,11 @@ EAIAttackResult AvHAIPlayer::PerformAttackLOSCheck(const EAIWeaponId Weapon, con
 		return EAIAttackResult::ATTACK_SUCCESS;
 	}
 
-	TraceResult hit;
+	const Vector FoundTargetPoint = ViewComponent.GetPointOnEdictWithLOS(Target);
 
-	Vector StartTrace = EyePosition;
-
-	Vector AttackDir = vGetNormalized(TargetLocation - StartTrace);
-
-	Vector EndTrace = TargetLocation + (AttackDir * 1.0f);
-
-	UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, Edict->v.pContainingEntity, &hit);
-
-	if (FNullEnt(hit.pHit))
-	{
-		return (hit.flFraction >= 1.0f)
-			? EAIAttackResult::ATTACK_SUCCESS
-			: EAIAttackResult::ATTACK_BLOCKED;
-	}
-
-	if (hit.pHit != Target)
-	{
-		return EAIAttackResult::ATTACK_BLOCKED;
-	}
-
-	return EAIAttackResult::ATTACK_SUCCESS;
+	return (!vIsZero(FoundTargetPoint))
+		? EAIAttackResult::ATTACK_SUCCESS
+		: EAIAttackResult::ATTACK_BLOCKED;
 }
 
 void AvHAIPlayer::PrintDebugInfo()

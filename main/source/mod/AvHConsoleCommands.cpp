@@ -1551,35 +1551,21 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
-	else if (FStrEq(pcmd, "testflight"))
+	else if (FStrEq(pcmd, "testaim"))
 	{
 		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
 		if (AIPlayers.size() > 0)
 		{
-			Vector ProjectedLocation = AIMESH_ProjectPointToNavmesh(EAINavMeshIndex::NAV_MESH_REGULAR, theAvHPlayer->pev->origin, Vector(50.0f, 100.0f, 50.0f));
+			AvHAIPlayer* Bot = AIPlayers[0];
 
-			if (vIsZero(ProjectedLocation))
+			if (Bot && Bot->IsValid())
 			{
-				ProjectedLocation = UTIL_GetFloorUnderEntity(theAvHPlayer->edict());
-			}
+				const Vector VisiblePoint = Bot->GetPointOnEdictWithLOS(theAvHPlayer->edict());
 
-			if (!vIsZero(ProjectedLocation))
-			{
-				AvHAIPlayer* Bot = AIPlayers[0];
-
-				if (Bot && Bot->IsValid())
+				if (!vIsZero(VisiblePoint))
 				{
-					AvHAIPath Path;
-
-					const bool bSuccess = AINAV_FindPathClosestToPoint(GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK), Bot->GetLocation(), ProjectedLocation, &Path, 100.0f);
-
-					if (bSuccess)
-					{
-						AINAV_AdjustPathForFlight(&Path);
-
-						AINAV_DrawPath(&Path, 20.0f);
-					}
+					UTIL_DrawLine(INDEXENT(1), Bot->GetEyePosition(), VisiblePoint, 5.0f, 255, 0, 0);
 				}
 			}
 		}

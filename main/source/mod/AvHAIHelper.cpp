@@ -164,15 +164,17 @@ string UTIL_GetLocationName(Vector Location)
 	return Result;
 }
 
-Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity)
+Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, float EntityScale)
 {
-	return Vector(clampf(Location.x, Entity->v.absmin.x, Entity->v.absmax.x), clampf(Location.y, Entity->v.absmin.y, Entity->v.absmax.y), clampf(Location.z, Entity->v.absmin.z, Entity->v.absmax.z));
+	Vector SizeAdjust = (Entity->v.size * (1.0f - EntityScale));
+
+	return Vector(clampf(Location.x, Entity->v.absmin.x + SizeAdjust.x, Entity->v.absmax.x - SizeAdjust.x), clampf(Location.y, Entity->v.absmin.y + SizeAdjust.y, Entity->v.absmax.y - SizeAdjust.y), clampf(Location.z, Entity->v.absmin.z + SizeAdjust.z, Entity->v.absmax.z - SizeAdjust.z));
 }
 
-Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, const Vector EntityLocation)
+Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, const Vector EntityLocation, float EntityScale)
 {
-	Vector MinVec = EntityLocation - (Entity->v.size * 0.5f);
-	Vector MaxVec = EntityLocation + (Entity->v.size * 0.5f);
+	Vector MinVec = EntityLocation - (Entity->v.size * (0.5f * EntityScale));
+	Vector MaxVec = EntityLocation + (Entity->v.size * (0.5f * EntityScale));
 
 	return Vector(clampf(Location.x, MinVec.x, MaxVec.x), clampf(Location.y, MinVec.y, MaxVec.y), clampf(Location.z, MinVec.z, MaxVec.z));
 }
