@@ -360,9 +360,9 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 	return true;
 }
 
-bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
+bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 {
-	if (!Path || !Path->IsValidPath()) { return false; }
+	if (!OwningAIPlayer->CanLeap()) { return false; }
 
 	const bool bIsSkulk = IsPlayerSkulk(OwningAIPlayer->Edict);
 	const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
@@ -371,12 +371,8 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 
 	if (OwningAIPlayer->GetCurrentWeapon() != LeapWeaponId) { return true; }
 
-	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
-
-	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
-
 	const Vector Start = OwningAIPlayer->GetLocation();
-	const Vector Target = CurrentPathNode->ToLocation;
+	const Vector Target = TargetPoint;
 	const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
 	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
 	const float HorizontalDistance = vDist2D(Start, Target);
@@ -400,7 +396,8 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 		const bool bFloorHighEnough = (FloorLocation.z >= Target.z - 24.0f);
 
 		bHasReachedPlatform = bFloorHighEnough &&
-			AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, Target, Vector(16.0f, 16.0f, 32.0f));
+			AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, Target, Vector(16.0f, 16.0f, 32.0f))
+			&& vDist2DSq(FloorLocation, Target) <= sqrf(64.0f);
 	}
 
 	// 1. EVALUATE WHETHER WE NEED TO LEAP / BLINK
@@ -408,14 +405,25 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 
 	const bool bShouldLeap = !bHasReachedPlatform && EvaluateShouldLeap(Target, RequiredLeapDirection);
 
-	if (bShouldLeap || (bIsOnGround && vDist2DSq(Start, CurrentPathNode->FromLocation) < vDist2DSq(Start, CurrentPathNode->ToLocation)))
+	if (bShouldLeap)
 	{
-		NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(RequiredLeapDirection);
+		const Vector LeapDirection2D = vGetNormalized2D(RequiredLeapDirection);
+
+		NextFrameMovementInput.DesiredMoveDirection = LeapDirection2D;
 		NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetEyePosition() + (RequiredLeapDirection * 100.0f);
-		NextFrameMovementInput.bSnapView = true;
 
 		if (vDotProduct(OwningAIPlayer->GetAimDirection(), RequiredLeapDirection) > 0.96f)
 		{
+			const Vector OldVelocity = OwningAIPlayer->GetVelocity();
+
+			const float VelocitySize = OldVelocity.Length2D();
+			const float VelocityZ = OldVelocity.z;
+
+			Vector NewVelocity = LeapDirection2D * VelocitySize;
+			NewVelocity.z = OldVelocity.z;
+
+			NextFrameMovementInput.VelocityOverride = NewVelocity;
+
 			const float LeapEnergyCost = bIsSkulk
 				? BALANCE_VAR(kLeapEnergyCost)
 				: BALANCE_VAR(kBlinkEnergyCost);
@@ -524,6 +532,24 @@ bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
 	}
 
 	return true;
+}
+
+bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
+{
+	if (!Path || !Path->IsValidPath()) { return false; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
+
+	const bool bDidLeap = PerformLeapMove(CurrentPathNode->ToLocation);
+
+	if (bDidLeap)
+	{
+		NextFrameMovementInput.bSnapView = true;
+	}
+
+	return bDidLeap;
 }
 
 bool AvHAIMoveComponent::NewPhaseGateMove(AvHAIPath* Path)
@@ -1290,7 +1316,34 @@ bool AvHAIMoveComponent::NewGroundMove(AvHAIPath* Path)
 
 	const bool bMovementBlocked = !OwningAIPlayer->QuickMovementTrace(EAIMovementTraceType::LOWER_CENTER, vForward, /* Point trace? */ false);
 
-	if (!bMovementBlocked) { return true; }
+	if (!bMovementBlocked)
+	{
+		if (OwningAIPlayer->CanLeap())
+		{
+			const bool bIsSkulk = IsPlayerSkulk(OwningAIPlayer->Edict);
+			const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
+
+			float LeapDist = (IsPlayerSkulk(Edict)) ? UTIL_MetresToGoldSrcUnits(5.0f) : UTIL_MetresToGoldSrcUnits(2.0f);
+
+			if (IsPlayerFade(Edict) && CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
+			{
+				LeapDist = UTIL_MetresToGoldSrcUnits(1.0f);
+			}
+
+			if (vDist2DSq(CurrentPos, CurrentPathNode->ToLocation) >= sqrf(LeapDist))
+			{
+				const float LeapWeaponEnergyCost = GetEnergyCostForWeapon(LeapWeaponId);
+				const float RequiredEnergy = (LeapWeaponEnergyCost + 0.1f); // Make sure we have a reasonable amount of energy left in case we're in combat
+
+				if (GetPlayerEnergy(Edict) >= RequiredEnergy)
+				{
+					PerformLeapMove(CurrentPathNode->ToLocation);
+				}
+			}
+		}
+
+		return true;
+	}
 
 	const Vector BottomOfHitbox = OwningAIPlayer->GetBottomOfHitbox();
 

@@ -132,6 +132,7 @@ struct AvHAIPlayer
 	float GetPlayerRadius() const;
 	float GetPlayerHeight() const;
 	bool HasLookTarget() const;
+	bool CanLeap() const;
 	Vector GetLookTarget() const;
 
 	inline EAINavMoveResult MoveTo(const Vector& DesiredLocation);
@@ -175,6 +176,7 @@ struct AvHAIPlayer
 	void OnNavMeshModified(EAINavMeshIndex ModifiedMeshIndex);
 	void TakeDamage(float DamageAmount, const edict_t* Inflictor);
 	void UpdateNavProfile();
+	bool Leap(const Vector& TargetPoint);
 
 	bool HasWeapon(EAIWeaponId DesiredWeapon);
 	void ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon);

@@ -99,6 +99,7 @@ struct AvHAIMoveComponent
 
 	EAINavMoveResult MoveTo(const Vector& DesiredLocation);
 	EAINavMoveResult MoveToWithoutNav(const Vector& DesiredLocation);
+	bool PerformLeapMove(const Vector& TargetPoint);
 
 	EAINavMoveResult FollowPath(AvHAIPath* Path);
 	bool NextMove(AvHAIPath* Path);

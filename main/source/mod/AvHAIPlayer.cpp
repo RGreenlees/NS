@@ -109,6 +109,18 @@ bool AvHAIPlayer::HasLookTarget() const
 	return !vIsZero(MoveComponent.NextFrameMovementInput.RequiredLookLocation) && !vIsZero(ViewComponent.DesiredLookTarget);
 }
 
+bool AvHAIPlayer::CanLeap() const
+{
+	return (IsPlayerFade(Edict) || PlayerHasWeapon(Player, EAIWeaponId::WEAPON_SKULK_LEAP));
+}
+
+bool AvHAIPlayer::Leap(const Vector& TargetPoint)
+{
+	if (!CanLeap()) { return false; }
+
+	return MoveComponent.PerformLeapMove(TargetPoint);
+}
+
 Vector AvHAIPlayer::GetLookTarget() const
 {
 	return !vIsZero(MoveComponent.NextFrameMovementInput.RequiredLookLocation)
