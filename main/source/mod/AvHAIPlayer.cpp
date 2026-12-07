@@ -24,6 +24,8 @@ extern cvar_t avh_botdebugmode;
 
 void AvHAIPlayer::Initialize()
 {
+	if (bIsInitialized) { return; }
+
 	MoveComponent.OwningAIPlayer = this;
 	ViewComponent.OwningAIPlayer = this;
 
@@ -43,6 +45,11 @@ bool AvHAIPlayer::IsOnLadder() const
 bool AvHAIPlayer::IsWallSticking() const
 {
 	return (!FNullEnt(Edict) && IsPlayerSkulk(Edict) && (Edict->v.iuser4 & MASK_WALLSTICKING));
+}
+
+bool AvHAIPlayer::IsActiveInGame() const
+{
+	return IsPlayerActiveInGame(Edict);
 }
 
 bool AvHAIPlayer::CanCrouch() const
@@ -111,6 +118,7 @@ bool AvHAIPlayer::HasLookTarget() const
 
 bool AvHAIPlayer::CanLeap() const
 {
+	// We don't bother checking for the possession of blink as a fade, since they'd be on 0 hives to lose it and they're fucked at that point anyway
 	return (IsPlayerFade(Edict) || PlayerHasWeapon(Player, EAIWeaponId::WEAPON_SKULK_LEAP));
 }
 

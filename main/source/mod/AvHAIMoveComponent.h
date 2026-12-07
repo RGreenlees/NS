@@ -99,6 +99,9 @@ struct AvHAIMoveComponent
 
 	EAINavMoveResult MoveTo(const Vector& DesiredLocation);
 	EAINavMoveResult MoveToWithoutNav(const Vector& DesiredLocation);
+
+	// This function will make a skulk or fade leap/blink towards the target point.
+	// It will also manipulate their velocity to ensure they land cleanly at the target and don't overshoot or fly off-course
 	bool PerformLeapMove(const Vector& TargetPoint);
 
 	EAINavMoveResult FollowPath(AvHAIPath* Path);

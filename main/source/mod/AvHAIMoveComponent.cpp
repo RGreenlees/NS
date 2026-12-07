@@ -377,8 +377,8 @@ bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
 	const float HorizontalDistance = vDist2D(Start, Target);
 
-	// Only crouch in mid-air (tucks hull bottom by 18 units to clear ledge lips); never crouch on ground
-	NextFrameMovementInput.bShouldCrouch = !bIsOnGround;
+	// Crouch if we're in mid-air (shrinks hitbox for fade, avoids wall-sticking for skulk), but not if we're fade on the ground (to avoid killing speed before launch).
+	NextFrameMovementInput.bShouldCrouch = bIsSkulk || !bIsOnGround;
 
 	Vector FlatDir = vGetNormalized2D(Target - Start);
 
@@ -400,7 +400,7 @@ bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 			&& vDist2DSq(FloorLocation, Target) <= sqrf(64.0f);
 	}
 
-	// 1. EVALUATE WHETHER WE NEED TO LEAP / BLINK
+	// Check if we need to leap or blink
 	Vector RequiredLeapDirection = ZERO_VECTOR;
 
 	const bool bShouldLeap = !bHasReachedPlatform && EvaluateShouldLeap(Target, RequiredLeapDirection);
@@ -452,21 +452,21 @@ bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 	// Gently brake excess horizontal speed so we drop cleanly onto Target without overshooting.
 	if (bHasReachedPlatform)
 	{
-		const float HorizSpeed = vSize2D(CurrentVelocity);
-		if (HorizontalDistance <= 48.0f || HorizSpeed > 260.0f)
+		const float HorizontalSpeed = vSize2D(CurrentVelocity);
+		if (HorizontalDistance <= 48.0f || HorizontalSpeed > 260.0f)
 		{
 			// Blend down toward a controlled landing speed (~180 u/s toward Target, or stop if already on it)
 			const Vector DesiredLandingVel = (HorizontalDistance > 24.0f) ? (FlatDir * 180.0f) : ZERO_VECTOR;
 
-			Vector GuidedVel;
+			Vector GuidedVelocity;
 
-			GuidedVel.x = CurrentVelocity.x + (DesiredLandingVel.x - CurrentVelocity.x) * 0.30f;
-			GuidedVel.y = CurrentVelocity.y + (DesiredLandingVel.y - CurrentVelocity.y) * 0.30f;
-			GuidedVel.z = CurrentVelocity.z;
+			GuidedVelocity.x = CurrentVelocity.x + (DesiredLandingVel.x - CurrentVelocity.x) * 0.30f;
+			GuidedVelocity.y = CurrentVelocity.y + (DesiredLandingVel.y - CurrentVelocity.y) * 0.30f;
+			GuidedVelocity.z = CurrentVelocity.z;
 
-			NextFrameMovementInput.VelocityOverride = GuidedVel;
+			NextFrameMovementInput.VelocityOverride = GuidedVelocity;
 
-			NextFrameMovementInput.DesiredMoveDirection = (HorizSpeed > 150.0f)
+			NextFrameMovementInput.DesiredMoveDirection = (HorizontalSpeed > 150.0f)
 				? -vGetNormalized2D(CurrentVelocity)
 				: ZERO_VECTOR;
 		}
@@ -524,10 +524,11 @@ bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 	else
 	{
 		// Still climbing toward Target point: maintain forward speed toward the overshoot point
-		const float HorizSpeed = fmaxf(vSize2D(CurrentVelocity), 300.0f);
-		Vector AlignedVel = FlatDir * HorizSpeed;
-		AlignedVel.z = CurrentVelocity.z;
-		NextFrameMovementInput.VelocityOverride = AlignedVel;
+		// Also lock velocity on a rail so we can't accidentally shoot off-target and end up somewhere undesireable
+		const float HorizontalSpeed = fmaxf(vSize2D(CurrentVelocity), 300.0f);
+		Vector AlignedVelocity = FlatDir * HorizontalSpeed;
+		AlignedVelocity.z = CurrentVelocity.z;
+		NextFrameMovementInput.VelocityOverride = AlignedVelocity;
 		NextFrameMovementInput.DesiredMoveDirection = FlatDir;
 	}
 

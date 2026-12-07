@@ -229,11 +229,13 @@ bool AvHAIViewComponent::IsObjectInFOV(const edict_t* Object) const
 	return true;
 }
 
-bool AvHAIViewComponent::CanSeeObject(const edict_t* Object) const
+bool AvHAIViewComponent::CanSeeObject(const edict_t* Object)
 {
 	if (!IsObjectInFOV(Object)) { return false; }
 
-	return false;
+	const Vector VisiblePoint = GetPointOnEdictWithLOS(Object);
+
+	return !vIsZero(VisiblePoint);
 }
 
 AvHAIAimPlane AvHAIViewComponent::GenerateTargetAimPlane(const edict_t* TargetEdict, float Margin)
