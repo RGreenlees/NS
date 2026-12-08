@@ -229,35 +229,39 @@ bool AvHAIViewComponent::IsObjectInFOV(const edict_t* Object) const
 	return true;
 }
 
-bool AvHAIViewComponent::CanSeeObject(const edict_t* Object)
+bool AvHAIViewComponent::CanSeeObject(const edict_t* Object, bool bCollisionOnly)
 {
 	if (!IsObjectInFOV(Object)) { return false; }
 
-	const Vector VisiblePoint = GetPointOnEdictWithLOS(Object);
+	const Vector VisiblePoint = GetPointOnEdictWithLOS(Object, bCollisionOnly);
 
 	return !vIsZero(VisiblePoint);
 }
 
-AvHAIAimPlane AvHAIViewComponent::GenerateTargetAimPlane(const edict_t* TargetEdict, float Margin)
+AvHAIAimPlane AvHAIViewComponent::GenerateTargetAimPlane(const edict_t* TargetEdict, bool bCollisionOnly, float Margin)
 {
 	AvHAIAimPlane Plane;
 
-	if (!UTIL_IsEdictActive(TargetEdict)) {	return Plane; }
+	if (!UTIL_IsEdictActive(TargetEdict)) { return Plane; }
 
 	const Vector ViewerEyePos = OwningAIPlayer->GetEyePosition();
 
 	Plane.Center = (TargetEdict->v.absmin + TargetEdict->v.absmax) * 0.5f;
 
 	Vector ToViewer = ViewerEyePos - Plane.Center;
+
 	const float Dist = ToViewer.Length();
+
 	if (Dist < 1.0f)
 	{
 		return Plane;
 	}
+
 	ToViewer = ToViewer / Dist;
 
 	// Use world up unless looking almost straight up or down (e.g. ceiling Skulk or overhead vent)
 	Vector WorldUp(0.0f, 0.0f, 1.0f);
+
 	if (fabsf(ToViewer.z) > 0.95f)
 	{
 		WorldUp = Vector(1.0f, 0.0f, 0.0f);
@@ -266,11 +270,88 @@ AvHAIAimPlane AvHAIViewComponent::GenerateTargetAimPlane(const edict_t* TargetEd
 	Plane.Right = CrossProduct(WorldUp, ToViewer).Normalize();
 	Plane.Up = CrossProduct(ToViewer, Plane.Right).Normalize();
 
-	// Project the target's 3D world-space AABB half-extents onto the 2D plane axes
-	const Vector HalfExtents = (TargetEdict->v.absmax - TargetEdict->v.absmin) * 0.5f;
+	if (bCollisionOnly)
+	{
+		// Project the target's 3D world-space collision AABB half-extents onto the 2D plane axes
+		const Vector HalfExtents = (TargetEdict->v.absmax - TargetEdict->v.absmin) * 0.5f;
 
-	Plane.HalfWidth = (fabsf(Plane.Right.x) * HalfExtents.x + fabsf(Plane.Right.y) * HalfExtents.y + fabsf(Plane.Right.z) * HalfExtents.z) * Margin;
-	Plane.HalfHeight = (fabsf(Plane.Up.x) * HalfExtents.x + fabsf(Plane.Up.y) * HalfExtents.y + fabsf(Plane.Up.z) * HalfExtents.z) * Margin;
+		Plane.HalfWidth = (fabsf(Plane.Right.x) * HalfExtents.x + fabsf(Plane.Right.y) * HalfExtents.y + fabsf(Plane.Right.z) * HalfExtents.z) * Margin;
+		Plane.HalfHeight = (fabsf(Plane.Up.x) * HalfExtents.x + fabsf(Plane.Up.y) * HalfExtents.y + fabsf(Plane.Up.z) * HalfExtents.z) * Margin;
+
+		Plane.bIsValid = true;
+
+		return Plane;
+	}
+
+	// Approximate the visual model as an Oriented Bounding Box (OBB) aligned with the entity's facing direction
+	Vector VisualHalfExtents = (TargetEdict->v.absmax - TargetEdict->v.absmin) * 0.5f;
+	Vector VisualAngles = TargetEdict->v.angles;
+	const bool bIsDucked = (TargetEdict->v.flags & FL_DUCKING) != 0;
+
+	// In GoldSrc, player v.angles.x (pitch) is stored at 1/3 of view pitch; v_angle holds the true view pitch
+	if (TargetEdict->v.flags & FL_CLIENT)
+	{
+		VisualAngles.x = TargetEdict->v.v_angle.x;
+	}
+
+	// Tailor visual OBB dimensions (Forward, Right, Up half-extents) for NS alien classes
+	switch (TargetEdict->v.iuser3)
+	{
+		case AVH_USER3_ALIEN_PLAYER1: // Skulk (Collision hull: 16, 16, 18)
+			VisualHalfExtents = Vector(34.0f, 16.0f, 16.0f);
+			break;
+
+		case AVH_USER3_ALIEN_PLAYER2: // Gorge (Collision hull: 16, 16, 18)
+			VisualHalfExtents = Vector(24.0f, 20.0f, 18.0f);
+			break;
+
+		case AVH_USER3_ALIEN_PLAYER3: // Lerk (Collision hull: 16, 16, 18)
+			VisualHalfExtents = Vector(26.0f, 36.0f, 16.0f);
+			break;
+
+		case AVH_USER3_ALIEN_PLAYER4: // Fade (Collision hull: 32, 32, 36 standing | 32, 32, 18 ducked)
+		{
+			// Scythes and hunched posture extend forward and slightly wider than the 64x64 hull
+			VisualHalfExtents = Vector(42.0f, 38.0f, bIsDucked ? 24.0f : 40.0f);
+			if (!bIsDucked)
+			{
+				Plane.Center.z += 4.0f;
+			}
+
+			break;
+		}
+
+		case AVH_USER3_ALIEN_PLAYER5: // Onos (Collision hull: 32, 32, 36 standing | 32, 32, 18 ducked)
+			// Massive bulk: horn/head and tail extend well past 64 units; hump towers above the 72-unit hull
+			VisualHalfExtents = Vector(64.0f, 44.0f, bIsDucked ? 32.0f : 52.0f);
+
+			// Shift center up since the collision hull shares the floor (absmin.z) while the model grows upward
+			Plane.Center.z += bIsDucked ? 14.0f : 16.0f;
+			break;
+
+		default:
+			// Default fallback (Marines, structures, etc.): slightly pad for weapons/limbs sticking out
+			VisualHalfExtents.x *= 1.15f;
+			VisualHalfExtents.y *= 1.15f;
+			break;
+	}
+
+	Vector Forward, Right, Up;
+	UTIL_AnglesToVector(VisualAngles, &Forward, &Right, &Up);
+
+	// Project the 3 oriented OBB axes onto the 2D aim plane's Right and Up vectors
+	Plane.HalfWidth = (
+		fabsf(DotProduct(Plane.Right, Forward)) * VisualHalfExtents.x +
+		fabsf(DotProduct(Plane.Right, Right)) * VisualHalfExtents.y +
+		fabsf(DotProduct(Plane.Right, Up)) * VisualHalfExtents.z
+		) * Margin;
+
+	Plane.HalfHeight = (
+		fabsf(DotProduct(Plane.Up, Forward)) * VisualHalfExtents.x +
+		fabsf(DotProduct(Plane.Up, Right)) * VisualHalfExtents.y +
+		fabsf(DotProduct(Plane.Up, Up)) * VisualHalfExtents.z
+		) * Margin;
+
 	Plane.bIsValid = true;
 
 	return Plane;
@@ -354,8 +435,8 @@ Vector AvHAIViewComponent::FindBestVisiblePointOnPlane(const edict_t* TargetEdic
 	return ZERO_VECTOR;
 }
 
-Vector AvHAIViewComponent::GetPointOnEdictWithLOS(const edict_t* TargetEdict)
+Vector AvHAIViewComponent::GetPointOnEdictWithLOS(const edict_t* TargetEdict, bool bCollisionOnly)
 {
-	AvHAIAimPlane AimPlane = GenerateTargetAimPlane(TargetEdict);
+	AvHAIAimPlane AimPlane = GenerateTargetAimPlane(TargetEdict, bCollisionOnly);
 	return FindBestVisiblePointOnPlane(TargetEdict, AimPlane, AimPointCache);
 }

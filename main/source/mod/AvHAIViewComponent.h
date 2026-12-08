@@ -87,13 +87,13 @@ struct AvHAIViewComponent
 	bool IsObjectInFOV(const edict_t* Object) const;
 
 	// Returns true if the object is in the bot's FOV and there is a visible point with LOS
-	bool CanSeeObject(const edict_t* Object);
+	bool CanSeeObject(const edict_t* Object, bool bCollisionOnly);
 
 	bool HasLineOfSightToPoint(const edict_t* TargetEdict, const Vector& TestPoint);
 	Vector FindBestVisiblePointOnPlane(const edict_t* TargetEdict, const AvHAIAimPlane& Plane, AvHAIAimPointCache& Cache);
-	AvHAIAimPlane GenerateTargetAimPlane(const edict_t* TargetEdict, float Margin = 0.85f);
+	AvHAIAimPlane GenerateTargetAimPlane(const edict_t* TargetEdict, bool bCollisionOnly, float Margin = 0.85f);
 
-	Vector GetPointOnEdictWithLOS(const edict_t* TargetEdict);
+	Vector GetPointOnEdictWithLOS(const edict_t* TargetEdict, bool bCollisionOnly);
 };
 
 #endif

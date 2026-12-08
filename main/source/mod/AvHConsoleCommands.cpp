@@ -1561,7 +1561,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 			if (Bot && Bot->IsValid())
 			{
-				const Vector VisiblePoint = Bot->GetPointOnEdictWithLOS(theAvHPlayer->edict());
+				const Vector VisiblePoint = Bot->GetPointOnEdictWithLOS(theAvHPlayer->edict(), /* Collision Only? */ false);
 
 				if (!vIsZero(VisiblePoint))
 				{

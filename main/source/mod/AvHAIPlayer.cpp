@@ -393,7 +393,7 @@ void AvHAIPlayer::LookAt(const edict_t* Target, bool bSnapView)
 {
 	if (FNullEnt(Target)) { return; }
 
-	Vector VisiblePoint = ViewComponent.GetPointOnEdictWithLOS(Target);
+	Vector VisiblePoint = ViewComponent.GetPointOnEdictWithLOS(Target, false);
 
 	if (vIsZero(VisiblePoint))
 	{
@@ -409,14 +409,14 @@ bool AvHAIPlayer::IsObjectInFOV(const edict_t* Object) const
 	return ViewComponent.IsObjectInFOV(Object);
 }
 
-bool AvHAIPlayer::CanSeeObject(const edict_t* Object)
+bool AvHAIPlayer::CanSeeObject(const edict_t* Object, bool bCollisionOnly)
 {
-	return ViewComponent.CanSeeObject(Object);
+	return ViewComponent.CanSeeObject(Object, bCollisionOnly);
 }
 
-Vector AvHAIPlayer::GetPointOnEdictWithLOS(const edict_t* Object)
+Vector AvHAIPlayer::GetPointOnEdictWithLOS(const edict_t* Object, bool bCollisionOnly)
 {
-	return ViewComponent.GetPointOnEdictWithLOS(Object);
+	return ViewComponent.GetPointOnEdictWithLOS(Object, bCollisionOnly);
 }
 
 bool AvHAIPlayer::UseObject(edict_t* Object, bool bUseContinuously)
@@ -864,7 +864,7 @@ void AvHAIPlayer::ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon)
 	}
 	else
 	{
-		Vector TargetLOSPoint = ViewComponent.GetPointOnEdictWithLOS(Target);
+		Vector TargetLOSPoint = ViewComponent.GetPointOnEdictWithLOS(Target, /* Collision Only */ false);
 
 		if (vIsZero(TargetLOSPoint))
 		{
@@ -989,7 +989,8 @@ EAIAttackResult AvHAIPlayer::PerformAttackLOSCheck(const EAIWeaponId Weapon, con
 		return EAIAttackResult::ATTACK_SUCCESS;
 	}
 
-	const Vector FoundTargetPoint = ViewComponent.GetPointOnEdictWithLOS(Target);
+	// We only check LOS against actual collision to determine if we can actually shoot their hitbox and not just the visual representation
+	const Vector FoundTargetPoint = ViewComponent.GetPointOnEdictWithLOS(Target, /* Collision Only */ true);
 
 	return (!vIsZero(FoundTargetPoint))
 		? EAIAttackResult::ATTACK_SUCCESS

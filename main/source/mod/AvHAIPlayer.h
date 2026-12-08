@@ -217,12 +217,13 @@ struct AvHAIPlayer
 	// Returns true if the target edict is within the bot's "screen space". Does NOT consider LOS.
 	inline bool IsObjectInFOV(const edict_t* Object) const;
 
-	// Returns true if the object's hitbox is in the bot's FOV and there is a visible point with LOS
-	inline bool CanSeeObject(const edict_t* Object);
+	// Returns true if the object is in the bot's FOV and there is a visible point with LOS. bCollisionOnly will only perform the checks on the actual
+	// collision hull, which is usually smaller than the visual representation.
+	inline bool CanSeeObject(const edict_t* Object, bool bCollisionOnly);
 
 	// Returns any visible point on the object's hitbox, preferring points close to the origin where possible
 	// Ignores FOV, this is only interested in LOS from the bot's eye position.
-	Vector GetPointOnEdictWithLOS(const edict_t* Object);
+	Vector GetPointOnEdictWithLOS(const edict_t* Object, bool bCollisionOnly);
 
 	// Makes the bot use the target object. bUseContinously determines if the bot is "holding down" the use button, or spamming it 2x per second.
 	// WARNING: Ignores distance, so this could allow the bot to use the object from miles away if you don't check proximity first
