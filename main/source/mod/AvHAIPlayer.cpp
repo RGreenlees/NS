@@ -409,7 +409,7 @@ bool AvHAIPlayer::IsObjectInFOV(const edict_t* Object) const
 	return ViewComponent.IsObjectInFOV(Object);
 }
 
-bool AvHAIPlayer::CanSeeObject(const edict_t* Object) const
+bool AvHAIPlayer::CanSeeObject(const edict_t* Object)
 {
 	return ViewComponent.CanSeeObject(Object);
 }
@@ -812,6 +812,13 @@ Vector AvHAIPlayer::GetAimDirection() const
 	if (!IsValid()) { return ZERO_VECTOR; }
 
 	return vGetForwardVector(Edict->v.v_angle);
+}
+
+Vector AvHAIPlayer::GetAimDirectionXY() const
+{
+	if (!IsValid()) { return ZERO_VECTOR; }
+
+	return vGetForwardVector2D(Edict->v.v_angle);
 }
 
 AvHTeamNumber AvHAIPlayer::GetTeam() const

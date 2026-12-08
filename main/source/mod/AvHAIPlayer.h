@@ -218,7 +218,7 @@ struct AvHAIPlayer
 	inline bool IsObjectInFOV(const edict_t* Object) const;
 
 	// Returns true if the object's hitbox is in the bot's FOV and there is a visible point with LOS
-	inline bool CanSeeObject(const edict_t* Object) const;
+	inline bool CanSeeObject(const edict_t* Object);
 
 	// Returns any visible point on the object's hitbox, preferring points close to the origin where possible
 	// Ignores FOV, this is only interested in LOS from the bot's eye position.
@@ -292,6 +292,9 @@ struct AvHAIPlayer
 
 	// Returns the directional unit vector the bot is currently aiming in
 	Vector GetAimDirection() const;
+
+	// Returns the 2D directional unit vector the bot is currently aiming in, without the Z component
+	Vector GetAimDirectionXY() const;
 
 	AvHTeamNumber GetTeam() const;
 

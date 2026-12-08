@@ -595,6 +595,135 @@ bool AvHAIMoveComponent::NextSwimMove(AvHAIPath* Path)
 {
 	if (!Path || !Path->IsValidPath()) { return false; }
 
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
+
+	const Vector CurrentPosition = OwningAIPlayer->GetLocation();
+	const Vector EyePosition = OwningAIPlayer->GetEyePosition();
+
+	const bool bCanCrouch = OwningAIPlayer->CanCrouch();
+	const bool bCurrentAreaIsCrouch = (CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_CROUCH) || CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH);
+	const bool bNextAreaIsCrouch = NextPathNode && (NextPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_CROUCH) || NextPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH);
+
+	if (bCanCrouch)
+	{
+		if (CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_CROUCH)
+			|| CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
+		{
+			NextFrameMovementInput.bShouldCrouch = true;
+		}
+		else if (bNextAreaIsCrouch)
+		{
+			const float DistToNextPoint = vDist2DSq(CurrentPosition, NextPathNode->FromLocation);
+
+			if (DistToNextPoint <= sqrf(100.0f))
+			{
+				NextFrameMovementInput.bShouldCrouch = true;
+			}
+		}
+	}
+
+	const bool TargetPointIsInWater = UTIL_IsPointInSwimArea(CurrentPathNode->ToLocation);
+	const bool bHasNextPoint = NextPathNode != nullptr;
+	const float DistanceToNextPointSq = vDist2DSq(CurrentPosition, CurrentPathNode->ToLocation);
+	const bool bShouldSurface = (bHasNextPoint && !TargetPointIsInWater && DistanceToNextPointSq < sqrf(100.0f));
+
+	if (TargetPointIsInWater && !bShouldSurface)
+	{
+		const float ZDiff = fabs(CurrentPosition.z - CurrentPathNode->ToLocation.z);
+		const Vector DirectAheadView = EyePosition + (vGetNormalized2D(CurrentPathNode->ToLocation - EyePosition) * 100.0f);
+
+		NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
+		NextFrameMovementInput.DesiredMoveDirection = OwningAIPlayer->GetAimDirectionXY();
+
+		const Vector TraceEnd = Vector(CurrentPathNode->ToLocation.x, CurrentPathNode->ToLocation.y, CurrentPosition.z);
+
+		TraceResult HitResult;
+		UTIL_TraceHull(CurrentPosition, TraceEnd, ignore_monsters, head_hull, OwningAIPlayer->Edict, &HitResult);
+
+		const bool bMustFixHeight = (HitResult.flFraction < 0.1f || (DistanceToNextPointSq < sqrf(100.0f) && HitResult.flFraction < 0.99f));
+
+		if (!bMustFixHeight) { return true; }
+
+		if (CurrentPosition.z > CurrentPathNode->ToLocation.z)
+		{
+			NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation - Vector(0.0f, 0.0f, 500.0f);
+		}
+		else if (CurrentPosition.z < CurrentPathNode->ToLocation.z)
+		{
+			NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation - Vector(0.0f, 0.0f, -500.0f);
+		}
+
+		if (bCanCrouch)
+		{
+			if (!UTIL_QuickHullTrace(OwningAIPlayer->Edict, CurrentPosition, OwningAIPlayer->GetTopOfHitbox()))
+			{
+				NextFrameMovementInput.bShouldCrouch = true;
+			}
+		}
+
+		return true;
+	}
+
+	if (CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_LADDER))
+	{
+		if (IsPlayerOnLadder(OwningAIPlayer->Edict))
+		{
+			return NewLadderMove(Path);
+		}
+
+		edict_t* MountLadder = UTIL_GetNearestLadderAtPoint(CurrentPathNode->FromLocation);
+
+		if (!FNullEnt(MountLadder))
+		{
+			Vector LadderMountPoint = AINAV_GetLadderMountPoint(MountLadder, CurrentPathNode->FromLocation);
+			Vector LadderNormal = vGetNormalized2D(LadderMountPoint - UTIL_GetCentreOfEntity(MountLadder));
+			LadderMountPoint = LadderMountPoint + (LadderNormal * 48.0f);
+
+			const Vector TopOfHitbox = OwningAIPlayer->GetTopOfHitbox();
+
+			if (TopOfHitbox.z > MountLadder->v.absmin.z)
+			{
+				Vector ClosestPointOnLadder = UTIL_GetClosestPointOnEntityToLocation(LadderMountPoint, MountLadder);
+				Vector MountAngle = vGetNormalized2D(ClosestPointOnLadder - LadderMountPoint);
+				Vector BotAngle = vGetNormalized2D(ClosestPointOnLadder - CurrentPosition);
+
+				float Dot = vDotProduct2D(MountAngle, BotAngle);
+
+				if (Dot > 0.9f)
+				{
+					LadderMountPoint = ClosestPointOnLadder;
+				}
+			}
+
+			NextFrameMovementInput.RequiredLookLocation = LadderMountPoint;
+			NextFrameMovementInput.DesiredMoveDirection = OwningAIPlayer->GetAimDirectionXY();
+
+			return true;
+		}
+	}
+
+	// Our target point is out of the water, so surface and try to get out of the water
+
+	const float WaterLevel = UTIL_WaterLevel(CurrentPosition, CurrentPosition.z, CurrentPosition.z + 500.0f);
+
+	const float WaterDiff = WaterLevel - CurrentPosition.z;
+
+	// If we're below the waterline by a significant amount, then swim up to surface before we move on
+	if (WaterDiff > 5.0f)
+	{
+		Vector MoveDir = vGetNormalized2D(CurrentPathNode->ToLocation - CurrentPosition);
+		NextFrameMovementInput.DesiredMoveDirection = MoveDir;
+
+		NextFrameMovementInput.RequiredLookLocation = (WaterDiff > 10.0f)
+			? CurrentPosition + (MoveDir * 5.0f) + Vector(0.0f, 0.0f, 100.0f)
+			: OwningAIPlayer->GetEyePosition() + (MoveDir * 50.0f) + Vector(0.0f, 0.0f, 50.0f);
+	}
+	else
+	{
+		return NextMove(Path);
+	}
+
 	return true;
 }
 
@@ -1552,6 +1681,7 @@ bool AvHAIMoveComponent::NewClimbUpLadderMove(AvHAIPath* Path)
 	edict_t* Edict = OwningAIPlayer->Edict;
 	const bool bHasNextPathNode = NextPathNode && NextPathNode->IsValidMove();
 	const bool bPlayerIsSkulk = IsPlayerSkulk(Edict);
+	const bool bCanCrouch = OwningAIPlayer->CanCrouch();
 
 	const Vector BotLocation = OwningAIPlayer->GetLocation();
 	const Vector CollisionTopLocation = OwningAIPlayer->GetTopOfHitbox();
@@ -1573,9 +1703,9 @@ bool AvHAIMoveComponent::NewClimbUpLadderMove(AvHAIPath* Path)
 		NextFrameMovementInput.bShouldCrouch = false;
 	}
 
-	if (!bPlayerIsSkulk && !UTIL_QuickHullTrace(Edict, BotLocation, CollisionTopLocation, OwningAIPlayer->GetPlayerHull(false)))
+	if (bCanCrouch && !UTIL_QuickHullTrace(Edict, BotLocation, CollisionTopLocation, OwningAIPlayer->GetPlayerHull(false)))
 	{
-		NextFrameMovementInput.bShouldCrouch = !bPlayerIsSkulk;
+		NextFrameMovementInput.bShouldCrouch = true;
 	}
 
 	bool bIsOnLadder = OwningAIPlayer->IsOnLadder();
@@ -1964,11 +2094,30 @@ bool AvHAIMoveComponent::NewMountLadderMove(AvHAIPath* Path)
 		NextFrameMovementInput.bShouldWalk = true;
 	}
 
+	const Vector MountMoveDirectionXY = vGetNormalized2D(MountPoint - BotCurrentLocation);
+
 	NextFrameMovementInput.RequiredLookLocation = (bMountingFromTop)
 		? CurrentPathNode->ToLocation + (vGetNormalized2D(CurrentPathNode->ToLocation - BotCurrentLocation) * 100.0f)
 		: Vector(LadderCentre.x, LadderCentre.y, MountLadder->v.absmax.z);
 
-	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(MountPoint - BotCurrentLocation);
+	NextFrameMovementInput.DesiredMoveDirection = MountMoveDirectionXY;
+
+	const Vector CurrentMoveDir = vGetNormalized2D(OwningAIPlayer->GetVelocity());
+
+	// If we are moving off-course, just nudge us back in the correct direction
+	// Helps with very tight movement so we hit the ladder correctly at awkward angles
+	if (vDotProduct2D(CurrentMoveDir, MountMoveDirectionXY) < 0.7f)
+	{
+		const Vector OldVelocity = OwningAIPlayer->GetVelocity();
+
+		const float VelocitySize = OldVelocity.Length2D();
+		const float VelocityZ = OldVelocity.z;
+
+		Vector NewVelocity = MountMoveDirectionXY * VelocitySize;
+		NewVelocity.z = OldVelocity.z;
+
+		NextFrameMovementInput.VelocityOverride = NewVelocity;
+	}
 
 	return true;
 }

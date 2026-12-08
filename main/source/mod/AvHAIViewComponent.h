@@ -83,8 +83,11 @@ struct AvHAIViewComponent
 	void InterpolateView(float DeltaTime);
 	void UpdateViewFrustum();
 
+	// Returns true if the object is within the FOV, but does not check LOS
 	bool IsObjectInFOV(const edict_t* Object) const;
-	bool CanSeeObject(const edict_t* Object) const;
+
+	// Returns true if the object is in the bot's FOV and there is a visible point with LOS
+	bool CanSeeObject(const edict_t* Object);
 
 	bool HasLineOfSightToPoint(const edict_t* TargetEdict, const Vector& TestPoint);
 	Vector FindBestVisiblePointOnPlane(const edict_t* TargetEdict, const AvHAIAimPlane& Plane, AvHAIAimPointCache& Cache);
