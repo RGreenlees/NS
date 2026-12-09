@@ -31,4 +31,8 @@ void AIFLIGHT_UnloadNavMesh();
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,
                        float MaxShortfall, std::vector<FlightPathNode>& OutPoints);
 
+// Uses the same endpoint snapping and shortfall rules as AIFLIGHT_FindPath.
+bool AIFLIGHT_IsPointReachable(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull,
+                              int FallbackHull, float MaxShortfall = 0.0f);
+
 #endif

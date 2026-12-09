@@ -502,12 +502,15 @@ struct FlightBounds
 				return false;
 		return true;
 	}
-	double Distance(FlightPoint p) const
+	double Distance(const FlightPoint& Point) const
 	{
-		FlightPoint nearest{};
-		for (int i = 0; i < 3; ++i)
-			nearest[i] = Clamp(p[i], Mins[i], Maxs[i]);
-		return DistanceSquared(p, nearest);
+		double DistanceSquared = 0;
+		for (int Axis = 0; Axis < 3; ++Axis)
+		{
+			const double Delta = Point[Axis] - Clamp(Point[Axis], Mins[Axis], Maxs[Axis]);
+			DistanceSquared += Delta * Delta;
+		}
+		return DistanceSquared;
 	}
 };
 
@@ -680,6 +683,8 @@ struct FlightWaypoint
 	int Cell;
 };
 
+constexpr unsigned FlightHullMask(int Hull) { return 1U << Hull; }
+
 struct FlightGraph
 {
 	std::vector<FlightCell> Cells;
@@ -695,7 +700,76 @@ struct FlightGraph
 
 	bool FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall,
 	              std::vector<FlightPathNode>& OutPoints) const;
+	bool IsPointReachable(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull,
+	                      double MaxShortfall) const;
+	void BuildReachability();
+
+private:
+	struct CellIndexNode
+	{
+		FlightBounds Bounds;
+		unsigned Hulls;
+		int First, Last;
+		std::array<int, 2> Children;
+	};
+	std::vector<CellIndexNode> CellIndex;
+	std::vector<int> CellOrder;
+	std::array<std::vector<int>, 1U << MAX_MAP_HULLS> Components;
+
+	int BuildCellIndex(int First, int Last);
+	bool ResolveEndpoint(FlightPoint& Point, int PreferredHull, unsigned Hulls, int& SnappedCell) const;
+	int SnapEndpoint(FlightPoint& Point, int PreferredHull, unsigned Hulls) const;
 	void ShortcutPath(std::vector<FlightWaypoint>& Path) const;
+
+	// Distance limits are squared. A nearest-cell visitor can shrink the limit as it searches.
+	template <class Visitor>
+	bool VisitNearbyCells(int NodeIndex, const FlightPoint& Point, unsigned Hulls, const double& Limit,
+	                      const Visitor& Visit) const
+	{
+		if (CellIndex.empty()) { return false; }
+		const auto& Node = CellIndex[NodeIndex];
+		if (!(Node.Hulls & Hulls) || Node.Bounds.Distance(Point) > Limit) { return false; }
+
+		if (Node.Children[0] < 0)
+		{
+			for (int Index = Node.First; Index < Node.Last; ++Index)
+			{
+				const int CellIndex = CellOrder[Index];
+				const auto& Cell = Cells[CellIndex];
+				if ((FlightHullMask(Cell.Hull) & Hulls) && Cell.Bounds.Distance(Point) <= Limit && Visit(CellIndex))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		const bool bRightFirst = CellIndex[Node.Children[1]].Bounds.Distance(Point) <
+			CellIndex[Node.Children[0]].Bounds.Distance(Point);
+		return VisitNearbyCells(Node.Children[bRightFirst], Point, Hulls, Limit, Visit) ||
+			VisitNearbyCells(Node.Children[!bRightFirst], Point, Hulls, Limit, Visit);
+	}
+
+	template <class Visitor>
+	bool VisitContainingCells(const FlightPoint& Point, unsigned Hulls, const Visitor& Visit) const
+	{
+		return VisitNearbyCells(0, Point, Hulls, GeometryEpsilon * GeometryEpsilon, [&](int CellIndex)
+		{
+			return Cells[CellIndex].Contains(Point) && Visit(CellIndex);
+		});
+	}
+
+	template <class Visitor>
+	bool VisitStartCells(const FlightPoint& Start, unsigned Hulls, int SnappedCell, const Visitor& Visit) const
+	{
+		bool bVisited = false;
+		const bool bFound = VisitContainingCells(Start, Hulls, [&](int CellIndex)
+		{
+			bVisited = true;
+			return Visit(CellIndex);
+		});
+		return bVisited ? bFound : SnappedCell >= 0 && Visit(SnappedCell);
+	}
 };
 
 struct FlightModel
@@ -1009,44 +1083,161 @@ void FlightGraph::ShortcutPath(std::vector<FlightWaypoint>& Path) const
 	Path.resize(count);
 }
 
+int FlightGraph::BuildCellIndex(int First, int Last)
+{
+	CellIndexNode Node{Cells[CellOrder[First]].Bounds, 0, First, Last, {-1, -1}};
+	for (int Index = First; Index < Last; ++Index)
+	{
+		const auto& Cell = Cells[CellOrder[Index]];
+		Node.Hulls |= FlightHullMask(Cell.Hull);
+		for (int Axis = 0; Axis < 3; ++Axis)
+		{
+			Node.Bounds.Mins[Axis] = std::min(Node.Bounds.Mins[Axis], Cell.Bounds.Mins[Axis]);
+			Node.Bounds.Maxs[Axis] = std::max(Node.Bounds.Maxs[Axis], Cell.Bounds.Maxs[Axis]);
+		}
+	}
+
+	const int NodeIndex = int(CellIndex.size());
+	CellIndex.push_back(Node);
+	if (Last - First <= 8) { return NodeIndex; }
+
+	const auto Extent = AddScaled(Node.Bounds.Maxs, Node.Bounds.Mins, -1);
+	const int Axis = int(std::max_element(Extent.begin(), Extent.end()) - Extent.begin());
+	const int Middle = First + (Last - First) / 2;
+	std::nth_element(CellOrder.begin() + First, CellOrder.begin() + Middle, CellOrder.begin() + Last,
+		[&](int Left, int Right)
+		{
+			const auto& A = Cells[Left].Bounds;
+			const auto& B = Cells[Right].Bounds;
+			return A.Mins[Axis] + A.Maxs[Axis] < B.Mins[Axis] + B.Maxs[Axis];
+		});
+	const int Left = BuildCellIndex(First, Middle);
+	const int Right = BuildCellIndex(Middle, Last);
+	CellIndex[NodeIndex].Children = {Left, Right};
+	return NodeIndex;
+}
+
+void FlightGraph::BuildReachability()
+{
+	if (Cells.empty()) { return; }
+
+	CellOrder.reserve(Cells.size());
+	for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex) { CellOrder.push_back(CellIndex); }
+	BuildCellIndex(0, int(CellOrder.size()));
+
+	// A shared region is enough to prove reachability because all portals are bidirectional.
+	std::vector<int> Pending;
+	for (int FirstHull = 1; FirstHull < MAX_MAP_HULLS; ++FirstHull)
+	{
+		for (int SecondHull = FirstHull; SecondHull < MAX_MAP_HULLS; ++SecondHull)
+		{
+			const unsigned Hulls = FlightHullMask(FirstHull) | FlightHullMask(SecondHull);
+			auto& Labels = Components[Hulls];
+			Labels.assign(Cells.size(), -1);
+			for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
+			{
+				if (Labels[CellIndex] >= 0 || !(FlightHullMask(Cells[CellIndex].Hull) & Hulls)) { continue; }
+
+				Labels[CellIndex] = CellIndex;
+				Pending.push_back(CellIndex);
+				while (!Pending.empty())
+				{
+					const int Current = Pending.back();
+					Pending.pop_back();
+					for (const int Exit : Cells[Current].Exits)
+					{
+						const int Next = Portals[Exit / 2].Cells[1 - Exit % 2];
+						if (Labels[Next] >= 0 || !(FlightHullMask(Cells[Next].Hull) & Hulls)) { continue; }
+
+						Labels[Next] = CellIndex;
+						Pending.push_back(Next);
+					}
+				}
+			}
+		}
+	}
+}
+
+int FlightGraph::SnapEndpoint(FlightPoint& Point, int PreferredHull, unsigned Hulls) const
+{
+	FlightPoint Snapped{};
+	double BestDistance = std::numeric_limits<double>::infinity();
+	int BestCell = -1;
+	VisitNearbyCells(0, Point, Hulls, BestDistance, [&](int CellIndex)
+	{
+		const auto& Cell = Cells[CellIndex];
+		FlightPoint Candidate;
+		if (!Cell.GetClosestOutput(Point, Candidate)) { return false; }
+
+		const double Distance = DistanceSquared(Point, Candidate);
+		const bool bPreferred = Cell.Hull == PreferredHull;
+		const bool bBestPreferred = BestCell >= 0 && Cells[BestCell].Hull == PreferredHull;
+		const bool bWinsTie = bPreferred != bBestPreferred ? bPreferred : CellIndex < BestCell;
+		if (Distance < BestDistance || (Distance == BestDistance && bWinsTie))
+		{
+			Snapped = Candidate;
+			BestDistance = Distance;
+			BestCell = CellIndex;
+		}
+		return false;
+	});
+	if (BestCell >= 0) { Point = Snapped; }
+	return BestCell;
+}
+
+bool FlightGraph::ResolveEndpoint(FlightPoint& Point, int PreferredHull, unsigned Hulls, int& SnappedCell) const
+{
+	SnappedCell = -1;
+	if (VisitContainingCells(Point, Hulls, [](int) { return true; })) { return true; }
+	SnappedCell = SnapEndpoint(Point, PreferredHull, Hulls);
+	return SnappedCell >= 0;
+}
+
+bool GetReachableGoalPoint(const FlightCell& Cell, const FlightPoint& End, double GapLimit,
+                           FlightPoint& Goal, double& Gap)
+{
+	if (Cell.Contains(End))
+	{
+		Goal = End;
+		Gap = 0;
+		return true;
+	}
+	if (GapLimit == 0 || !Cell.GetClosestOutput(End, Goal)) { return false; }
+
+	Gap = DistanceSquared(Goal, End);
+	return Gap <= GapLimit;
+}
+
+bool FlightGraph::IsPointReachable(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull,
+                                  double MaxShortfall) const
+{
+	const unsigned Hulls = FlightHullMask(PreferredHull) | FlightHullMask(FallbackHull);
+	int SnappedStart, SnappedEnd;
+	if (!ResolveEndpoint(Start, PreferredHull, Hulls, SnappedStart) ||
+	    !ResolveEndpoint(End, PreferredHull, Hulls, SnappedEnd)) { return false; }
+
+	const auto& Labels = Components[Hulls];
+	const double ShortfallSquared = MaxShortfall * MaxShortfall;
+	return VisitStartCells(Start, Hulls, SnappedStart, [&](int StartCell)
+	{
+		return VisitNearbyCells(0, End, Hulls, ShortfallSquared + GeometryEpsilon * GeometryEpsilon, [&](int EndCell)
+		{
+			if (Labels[StartCell] != Labels[EndCell]) { return false; }
+			FlightPoint Closest;
+			double Gap;
+			return GetReachableGoalPoint(Cells[EndCell], End, ShortfallSquared, Closest, Gap);
+		});
+	});
+}
+
 bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall,
                            std::vector<FlightPathNode>& OutPoints) const
 {
 	using Cost = std::pair<double, double>; // Fallback distance, then total distance.
 	using Entry = std::pair<Cost, int>;
 	constexpr double infinity = std::numeric_limits<double>::infinity();
-	const auto allowed = [&](int Hull) { return Hull == PreferredHull || Hull == FallbackHull; };
-	const auto ContainsEndpoint = [&](const FlightCell& Cell, const FlightPoint& Point)
-	{
-		return allowed(Cell.Hull) && Cell.Bounds.Distance(Point) <= GeometryEpsilon * GeometryEpsilon &&
-			Cell.Contains(Point);
-	};
-	const auto SnapEndpoint = [&](FlightPoint& Point)
-	{
-		FlightPoint Snapped{};
-		double BestDistance = infinity;
-		int BestCell = -1;
-		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
-		{
-			const auto& Cell = Cells[CellIndex];
-			if (!allowed(Cell.Hull) || Cell.Bounds.Distance(Point) > BestDistance) { continue; }
-
-			FlightPoint Candidate;
-			if (!Cell.GetClosestOutput(Point, Candidate)) { continue; }
-
-			const double Distance = DistanceSquared(Point, Candidate);
-			const bool bPreferCandidate = BestCell >= 0 && Cell.Hull == PreferredHull &&
-				Cells[BestCell].Hull != PreferredHull;
-			if (Distance < BestDistance || (Distance == BestDistance && bPreferCandidate))
-			{
-				Snapped = Candidate;
-				BestDistance = Distance;
-				BestCell = CellIndex;
-			}
-		}
-		if (BestCell >= 0) { Point = Snapped; }
-		return BestCell;
-	};
+	const unsigned Hulls = FlightHullMask(PreferredHull) | FlightHullMask(FallbackHull);
+	const auto allowed = [&](int Hull) { return (FlightHullMask(Hull) & Hulls) != 0; };
 	const auto extend = [&](Cost cost, double Distance, int Cell) {
 		if (Cells[Cell].Hull != PreferredHull)
 			cost.first += Distance;
@@ -1056,32 +1247,50 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 
 	// Each directed portal is a state. Also seed every allowed cell that contains the start.
 	const int firstStart = 2 * int(Portals.size());
+	int SnappedStart, SnappedEnd;
+	if (!ResolveEndpoint(Start, PreferredHull, Hulls, SnappedStart) ||
+	    !ResolveEndpoint(End, PreferredHull, Hulls, SnappedEnd)) { return false; }
+
 	std::vector<int> starts;
-	const auto CollectStartCells = [&]
+	VisitStartCells(Start, Hulls, SnappedStart, [&](int CellIndex)
 	{
-		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
+		starts.push_back(CellIndex);
+		return false;
+	});
+
+	// Find the closest goal cells in the starting regions before allocating the A* search.
+	struct GoalCell { int Index; FlightPoint Position; };
+	std::vector<GoalCell> Goals;
+	const auto& Labels = Components[Hulls];
+	double BestGap = MaxShortfall * MaxShortfall;
+	double GoalLimit = BestGap + GeometryEpsilon * GeometryEpsilon;
+	VisitNearbyCells(0, End, Hulls, GoalLimit, [&](int CellIndex)
+	{
+		if (std::none_of(starts.begin(), starts.end(),
+			[&](int StartCell) { return Labels[StartCell] == Labels[CellIndex]; })) { return false; }
+
+		FlightPoint Goal;
+		double Gap;
+		if (!GetReachableGoalPoint(Cells[CellIndex], End, BestGap, Goal, Gap)) { return false; }
+		if (Gap < BestGap)
 		{
-			if (ContainsEndpoint(Cells[CellIndex], Start))
-			{
-				starts.push_back(CellIndex);
-			}
+			Goals.clear();
+			BestGap = Gap;
+			GoalLimit = BestGap + GeometryEpsilon * GeometryEpsilon;
 		}
-	};
-	CollectStartCells();
-	if (starts.empty())
+		Goals.push_back({CellIndex, Goal});
+		return false;
+	});
+	if (Goals.empty()) { return false; }
+
+	starts.erase(std::remove_if(starts.begin(), starts.end(), [&](int StartCell)
 	{
-		// A point on the floor can be inside the expanded collision hull.
-		const int BestCell = SnapEndpoint(Start);
-		if (BestCell < 0) { return false; }
-
-		CollectStartCells();
-		if (starts.empty()) { starts.push_back(BestCell); }
-	}
-
-	// A target placed just inside a vent wall still resolves to flight space.
-	const bool bTargetFits = std::any_of(Cells.begin(), Cells.end(),
-		[&](const FlightCell& Cell) { return ContainsEndpoint(Cell, End); });
-	if (!bTargetFits && SnapEndpoint(End) < 0) { return false; }
+		return std::none_of(Goals.begin(), Goals.end(),
+			[&](const GoalCell& Goal) { return Labels[StartCell] == Labels[Goal.Index]; });
+	}), starts.end());
+	std::sort(starts.begin(), starts.end());
+	std::sort(Goals.begin(), Goals.end(), [](const GoalCell& A, const GoalCell& B) { return A.Index < B.Index; });
+	const double GoalRadius = std::sqrt(BestGap);
 
 	const auto position = [&](int state) { return state >= firstStart ? Start : Portals[state / 2].Center; };
 	const auto cellFor = [&](int state) {
@@ -1094,12 +1303,6 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 
 	std::vector<Cost> costs(firstStart + starts.size(), {infinity, infinity});
 	std::vector<int> previous(costs.size(), -1);
-	struct Endpoint
-	{
-		bool checked, valid;
-		FlightPoint point;
-	};
-	std::vector<Endpoint> nearest(Cells.size());
 	std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
 	for (int state = firstStart; state < int(costs.size()); ++state)
 	{
@@ -1108,39 +1311,36 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	}
 	int bestState = -1;
 	FlightPoint bestPoint{};
-	double bestGap = MaxShortfall * MaxShortfall;
 	Cost bestCost{infinity, infinity};
 	while (!open.empty())
 	{
 		const auto estimate = open.top().first;
 		const int state = open.top().second;
 		open.pop();
-		if (bestGap == 0 && estimate >= bestCost)
-			break;
+		if (bestState >= 0)
+		{
+			// Every candidate lies within GoalRadius of End. Subtract that radius from
+			// the current heuristic to bound the remaining distance to even a partial goal.
+			const Cost LowerBound{estimate.first, estimate.second - GoalRadius - GeometryEpsilon};
+			if (BestGap == 0 ? estimate >= bestCost : LowerBound > bestCost)
+			{
+				break;
+			}
+		}
 		const FlightPoint pos = position(state);
 		if (estimate > priority(costs[state], pos))
 			continue;
 		const int Cell = cellFor(state);
-		if (Cells[Cell].Bounds.Distance(End) <= bestGap + GeometryEpsilon * GeometryEpsilon)
+		const auto Goal = std::lower_bound(Goals.begin(), Goals.end(), Cell,
+			[](const GoalCell& GoalCellData, int CellIndex) { return GoalCellData.Index < CellIndex; });
+		if (Goal != Goals.end() && Goal->Index == Cell)
 		{
-			auto& endpoint = nearest[Cell];
-			if (!endpoint.checked)
+			const auto GoalCost = extend(costs[state], std::sqrt(DistanceSquared(pos, Goal->Position)), Cell);
+			if (GoalCost < bestCost)
 			{
-				endpoint.valid = Cells[Cell].GetClosestOutput(End, endpoint.point);
-				endpoint.checked = true;
-			}
-			if (endpoint.valid)
-			{
-				const auto& point = endpoint.point;
-				const double gap = DistanceSquared(point, End);
-				const auto cost = extend(costs[state], std::sqrt(DistanceSquared(pos, point)), Cell);
-				if (gap < bestGap || (gap == bestGap && cost < bestCost))
-				{
-					bestGap = gap;
-					bestCost = cost;
-					bestPoint = point;
-					bestState = state;
-				}
+				bestCost = GoalCost;
+				bestPoint = Goal->Position;
+				bestState = state;
 			}
 		}
 		for (const auto next : Cells[Cell].Exits)
@@ -1205,6 +1405,18 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 }
 
 std::unique_ptr<FlightGraph> ActiveFlightGraph;
+
+bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int PreferredHull, int FallbackHull,
+                        float MaxShortfall)
+{
+	const auto IsValidHull = [](int HullIndex) { return HullIndex > 0 && HullIndex < MAX_MAP_HULLS; };
+	const auto IsFinite = [](const FlightPoint& Position)
+	{
+		return std::all_of(Position.begin(), Position.end(), [](double Value) { return std::isfinite(Value); });
+	};
+	return ActiveFlightGraph && IsValidHull(PreferredHull) && IsValidHull(FallbackHull) &&
+		IsFinite(Start) && IsFinite(End) && std::isfinite(MaxShortfall) && MaxShortfall >= 0;
+}
 } // namespace
 
 void AIFLIGHT_UnloadNavMesh()
@@ -1312,6 +1524,7 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 			return ReportLoadError(MapName, "Invalid or overly complex flight navigation graph.");
 		}
 	}
+	NewGraph->BuildReachability();
 	ActiveFlightGraph = std::move(NewGraph);
 	return true;
 }
@@ -1323,17 +1536,19 @@ bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int
 	const auto End = ToFlightPoint(ToLocation);
 	OutPoints.clear();
 
-	const auto IsValidHull = [](int HullIndex) { return HullIndex > 0 && HullIndex < MAX_MAP_HULLS; };
-
-	const auto IsFinite = [](const FlightPoint& Position) {
-		return std::all_of(Position.begin(), Position.end(), [](double Value) { return std::isfinite(Value); });
-	};
-
-	if (!ActiveFlightGraph || !IsValidHull(PreferredHull) || !IsValidHull(FallbackHull) || !IsFinite(Start) ||
-	    !IsFinite(End) || !std::isfinite(MaxShortfall) || MaxShortfall < 0)
+	if (!IsFlightQueryValid(Start, End, PreferredHull, FallbackHull, MaxShortfall))
 	{
 		return false;
 	}
 
 	return ActiveFlightGraph->FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, OutPoints);
+}
+
+bool AIFLIGHT_IsPointReachable(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull,
+                              int FallbackHull, float MaxShortfall)
+{
+	const auto Start = ToFlightPoint(FromLocation);
+	const auto End = ToFlightPoint(ToLocation);
+	return IsFlightQueryValid(Start, End, PreferredHull, FallbackHull, MaxShortfall) &&
+		ActiveFlightGraph->IsPointReachable(Start, End, PreferredHull, FallbackHull, MaxShortfall);
 }
