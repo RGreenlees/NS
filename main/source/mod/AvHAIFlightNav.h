@@ -26,8 +26,8 @@ using AIFlightDynamicBrushFilter = bool (*)(const char* Classname);
 bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraDynamicBrush = nullptr);
 void AIFLIGHT_UnloadNavMesh();
 
-// The last point must be within MaxShortfall world units of ToLocation.
-// If FromLocation is blocked, the first segment starts at the nearest point in an allowed hull.
+// Blocked endpoints snap to the nearest point in an allowed hull.
+// The last point must be within MaxShortfall world units of the resolved target.
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,
                        float MaxShortfall, std::vector<FlightPathNode>& OutPoints);
 

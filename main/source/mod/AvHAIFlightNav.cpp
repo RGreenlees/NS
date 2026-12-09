@@ -1016,6 +1016,37 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	using Entry = std::pair<Cost, int>;
 	constexpr double infinity = std::numeric_limits<double>::infinity();
 	const auto allowed = [&](int Hull) { return Hull == PreferredHull || Hull == FallbackHull; };
+	const auto ContainsEndpoint = [&](const FlightCell& Cell, const FlightPoint& Point)
+	{
+		return allowed(Cell.Hull) && Cell.Bounds.Distance(Point) <= GeometryEpsilon * GeometryEpsilon &&
+			Cell.Contains(Point);
+	};
+	const auto SnapEndpoint = [&](FlightPoint& Point)
+	{
+		FlightPoint Snapped{};
+		double BestDistance = infinity;
+		int BestCell = -1;
+		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
+		{
+			const auto& Cell = Cells[CellIndex];
+			if (!allowed(Cell.Hull) || Cell.Bounds.Distance(Point) > BestDistance) { continue; }
+
+			FlightPoint Candidate;
+			if (!Cell.GetClosestOutput(Point, Candidate)) { continue; }
+
+			const double Distance = DistanceSquared(Point, Candidate);
+			const bool bPreferCandidate = BestCell >= 0 && Cell.Hull == PreferredHull &&
+				Cells[BestCell].Hull != PreferredHull;
+			if (Distance < BestDistance || (Distance == BestDistance && bPreferCandidate))
+			{
+				Snapped = Candidate;
+				BestDistance = Distance;
+				BestCell = CellIndex;
+			}
+		}
+		if (BestCell >= 0) { Point = Snapped; }
+		return BestCell;
+	};
 	const auto extend = [&](Cost cost, double Distance, int Cell) {
 		if (Cells[Cell].Hull != PreferredHull)
 			cost.first += Distance;
@@ -1030,9 +1061,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	{
 		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
 		{
-			const auto& Cell = Cells[CellIndex];
-			if (allowed(Cell.Hull) && Cell.Bounds.Distance(Start) <= GeometryEpsilon * GeometryEpsilon &&
-			    Cell.Contains(Start))
+			if (ContainsEndpoint(Cells[CellIndex], Start))
 			{
 				starts.push_back(CellIndex);
 			}
@@ -1042,33 +1071,18 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	if (starts.empty())
 	{
 		// A point on the floor can be inside the expanded collision hull.
-		FlightPoint SnappedStart{};
-		double BestDistance = infinity;
-		int BestCell = -1;
-		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
-		{
-			const auto& Cell = Cells[CellIndex];
-			if (!allowed(Cell.Hull) || Cell.Bounds.Distance(Start) > BestDistance) { continue; }
-
-			FlightPoint Candidate;
-			if (!Cell.GetClosestOutput(Start, Candidate)) { continue; }
-
-			const double Distance = DistanceSquared(Start, Candidate);
-			const bool bPreferCandidate = BestCell >= 0 && Cell.Hull == PreferredHull &&
-				Cells[BestCell].Hull != PreferredHull;
-			if (Distance < BestDistance || (Distance == BestDistance && bPreferCandidate))
-			{
-				SnappedStart = Candidate;
-				BestDistance = Distance;
-				BestCell = CellIndex;
-			}
-		}
+		const int BestCell = SnapEndpoint(Start);
 		if (BestCell < 0) { return false; }
 
-		Start = SnappedStart;
 		CollectStartCells();
 		if (starts.empty()) { starts.push_back(BestCell); }
 	}
+
+	// A target placed just inside a vent wall still resolves to flight space.
+	const bool bTargetFits = std::any_of(Cells.begin(), Cells.end(),
+		[&](const FlightCell& Cell) { return ContainsEndpoint(Cell, End); });
+	if (!bTargetFits && SnapEndpoint(End) < 0) { return false; }
+
 	const auto position = [&](int state) { return state >= firstStart ? Start : Portals[state / 2].Center; };
 	const auto cellFor = [&](int state) {
 		return state >= firstStart ? starts[state - firstStart] : Portals[state / 2].Cells[1 - state % 2];
