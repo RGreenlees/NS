@@ -1299,12 +1299,6 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 	{
 		OffMeshConnectionHandle& ThisConnectionHandle = (*it);
 
-		if (!ThisConnectionHandle.IsValid())
-		{
-			it = Object->StopPoints[CurrStopIndex].AffectedConnections.erase(it);
-			continue;
-		}
-
 		const NavOffMeshConnection* ThisConnection = ThisConnectionHandle.GetConnectionRef();
 
 		if (!ThisConnection)

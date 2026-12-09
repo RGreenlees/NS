@@ -114,6 +114,7 @@
 #include "AvHAITask.h"
 #include "AvHAITactical.h"
 #include "AvHAICommander.h"
+#include "AvHAIFlightNav.h"
 
 extern AvHParticleTemplateListServer	gParticleTemplateList;
 extern CVoiceGameMgr					g_VoiceGameMgr;
@@ -1502,6 +1503,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
+#ifdef BOTDEBUG
 	else if (FStrEq(pcmd, "bot_debugobject"))
 	{
 		edict_t* ListenEdict = INDEXENT(1);
@@ -1551,7 +1553,8 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
-	else if (FStrEq(pcmd, "testaim"))
+#endif
+	else if (FStrEq(pcmd, "testflight"))
 	{
 		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
@@ -1561,11 +1564,16 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 			if (Bot && Bot->IsValid())
 			{
-				const Vector VisiblePoint = Bot->GetPointOnEdictWithLOS(theAvHPlayer->edict(), /* Collision Only? */ false);
+				std::vector<FlightPathNode> Points;
 
-				if (!vIsZero(VisiblePoint))
+				const bool bFoundPath = AIFLIGHT_FindPath(Bot->GetLocation(), INDEXENT(1)->v.origin, human_hull, head_hull, 16.0f, Points);
+
+				if (bFoundPath)
 				{
-					UTIL_DrawLine(INDEXENT(1), Bot->GetEyePosition(), VisiblePoint, 5.0f, 255, 0, 0);
+					for (int32 i = 0; i < Points.size(); i++)
+					{
+						UTIL_DrawLine(INDEXENT(1), Points[i].FromLocation, Points[i + 1].ToLocation, 20.0f);
+					}
 				}
 			}
 		}

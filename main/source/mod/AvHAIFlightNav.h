@@ -1,7 +1,24 @@
+//
+// AvHAIFlightNav.h
+//
+// This is an AI-generated section for developing a 3D pathfinding system using the map's clipnodes
+//
+
 #pragma once
+
+#ifndef AVH_AI_FLIGHT_NAV_H
+#define AVH_AI_FLIGHT_NAV_H
 
 #include <vector>
 #include <dlls/extdll.h>
+#include <dlls/util.h>
+
+struct FlightPathNode
+{
+    Vector FromLocation = g_vecZero;
+    Vector ToLocation = g_vecZero;
+    bool bCrouch = false;
+};
 
 using AIFlightDynamicBrushFilter = bool (*)(const char* Classname);
 
@@ -12,4 +29,6 @@ void AIFLIGHT_UnloadNavMesh();
 // The last point must be within MaxShortfall world units of ToLocation.
 // If requested, OutSegmentHulls[i] is the SDK hull for OutPoints[i] to OutPoints[i + 1].
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,
-                       float MaxShortfall, std::vector<Vector>& OutPoints, std::vector<int>* OutSegmentHulls = nullptr);
+                       float MaxShortfall, std::vector<FlightPathNode>& OutPoints);
+
+#endif

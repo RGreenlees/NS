@@ -11,6 +11,7 @@
 #include "AvHAISoundQueue.h"
 #include "AvHGamerules.h"
 #include "AvHAIMapData.h"
+#include "AvHAIFlightNav.h"
 #include "../dlls/client.h"
 #include <time.h>
 
@@ -680,12 +681,12 @@ void AIMGR_UpdateAIPlayers()
 			UpdateIndex = 0;
 		}
 	}
-
+#ifdef BOTDEBUG
 	if (DebugDynamicMapObject.IsValid())
 	{
 		DEBUG_PrintObjectInfo(DebugDynamicMapObject);
 	}
-
+#endif
 	RecentlyModifiedNavMeshes.clear();
 	PrevTime = CurrTime;
 }
@@ -954,6 +955,8 @@ void AIMGR_NewMap()
 	AIMGR_PrintNavMeshLoadResult(Result, MapName);
 
 	if (Result != EAINavMeshLoadResult::NAVMESH_LOAD_SUCCESS) { return; }
+
+	AIFLIGHT_LoadNavMesh(MapName);
 
 	PopulateBaseAgentProfiles();
 	AIMAP_BuildMapData();
@@ -1374,6 +1377,8 @@ void AIMGR_OnBotEnabled()
 	AIMGR_PrintNavMeshLoadResult(Result, MapName);
 
 	if (Result != EAINavMeshLoadResult::NAVMESH_LOAD_SUCCESS) { return; }
+
+	AIFLIGHT_LoadNavMesh(MapName);
 
 	PopulateBaseAgentProfiles();
 	AIMAP_BuildMapData();

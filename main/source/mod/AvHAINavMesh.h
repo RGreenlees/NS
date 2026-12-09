@@ -47,12 +47,12 @@ struct OffMeshConnectionHandle
 	uint32_t ConnectionId = 0;
 	uint32_t Generation = 0;
 
-	inline bool IsValid() const;
+	bool IsValid() const;
 
-	inline const NavOffMeshConnection* GetConnectionRef() const;
-	inline NavOffMeshConnection* GetConnectionRef_Mutable() const;
+	const NavOffMeshConnection* GetConnectionRef() const;
+	NavOffMeshConnection* GetConnectionRef_Mutable() const;
 
-	inline void Invalidate()
+	void Invalidate()
 	{
 		ConnectionId = 0;
 		Generation = 0;
@@ -66,12 +66,12 @@ struct NavTempObstacleHandle
 	uint32_t ObstacleId = 0;
 	uint32_t Generation = 0;
 
-	inline bool IsValid() const;
+	bool IsValid() const;
 
-	inline const NavTempObstacle* GetObstacleRef() const;
-	inline NavTempObstacle* GetObstacleRef_Mutable() const;
+	const NavTempObstacle* GetObstacleRef() const;
+	NavTempObstacle* GetObstacleRef_Mutable() const;
 
-	inline void Invalidate()
+	void Invalidate()
 	{
 		ObstacleId = 0;
 		Generation = 0;

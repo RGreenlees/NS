@@ -1,10 +1,11 @@
 //
 // AvHAIFlightNav.cpp
 //
-// Loads BSP collision hulls for bot flight and swimming.
+// This is an AI-generated section for developing a 3D pathfinding system using the map's clipnodes
 //
 
 #include "AvHAIFlightNav.h"
+
 #include <common/com_model.h>
 #include "AvHConstants.h"
 #include <dlls/enginecallback.h>
@@ -693,7 +694,7 @@ struct FlightGraph
 	}
 
 	bool FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall,
-	              std::vector<Vector>& OutPoints, std::vector<int>* OutSegmentHulls) const;
+	              std::vector<FlightPathNode>& OutPoints) const;
 	void ShortcutPath(std::vector<FlightWaypoint>& Path) const;
 };
 
@@ -1009,7 +1010,7 @@ void FlightGraph::ShortcutPath(std::vector<FlightWaypoint>& Path) const
 }
 
 bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall,
-                           std::vector<Vector>& OutPoints, std::vector<int>* OutSegmentHulls) const
+                           std::vector<FlightPathNode>& OutPoints) const
 {
 	using Cost = std::pair<double, double>; // Fallback distance, then total distance.
 	using Entry = std::pair<Cost, int>;
@@ -1112,18 +1113,27 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 		states.push_back(state);
 	std::reverse(states.begin(), states.end());
 	std::vector<FlightWaypoint> run{{Start, cellFor(states.front())}};
-	OutPoints.push_back(ToVector(Start));
+
+	Vector CurrentFromPosition = ToVector(Start);
+
 	const auto appendRun = [&] {
 		ShortcutPath(run);
 		const int Hull = Cells[run.front().Cell].Hull;
 		for (const auto& Waypoint : run)
 		{
 			const auto p = ToVector(Waypoint.position);
-			if (p == OutPoints.back())
+			if (p == CurrentFromPosition)
 				continue;
-			OutPoints.push_back(p);
-			if (OutSegmentHulls)
-				OutSegmentHulls->push_back(Hull);
+
+			FlightPathNode NewNode;
+
+			NewNode.FromLocation = CurrentFromPosition;
+			NewNode.ToLocation = p;
+			NewNode.bCrouch = (Hull == FallbackHull);
+
+			OutPoints.push_back(NewNode);
+
+			CurrentFromPosition = p;
 		}
 	};
 	for (std::size_t i = 1; i < states.size(); ++i)
@@ -1154,10 +1164,8 @@ void AIFLIGHT_UnloadNavMesh()
 bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraDynamicBrush)
 {
 	AIFLIGHT_UnloadNavMesh();
-	if (!MapName || !*MapName)
-	{
-		return false;
-	}
+
+	if (!MapName || !*MapName) { return false; }
 
 	const std::string BSPPath = std::string(getModDirectory()) + "/maps/" + MapName + ".bsp";
 	std::unique_ptr<FILE, decltype(&fclose)> BSPFile(fopen(BSPPath.c_str(), "rb"), fclose);
@@ -1258,25 +1266,23 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 }
 
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,
-                       float MaxShortfall, std::vector<Vector>& OutPoints, std::vector<int>* OutSegmentHulls)
+                       float MaxShortfall, std::vector<FlightPathNode>& OutPoints)
 {
 	const auto Start = ToFlightPoint(FromLocation);
 	const auto End = ToFlightPoint(ToLocation);
 	OutPoints.clear();
-	if (OutSegmentHulls)
-	{
-		OutSegmentHulls->clear();
-	}
 
 	const auto IsValidHull = [](int HullIndex) { return HullIndex > 0 && HullIndex < MAX_MAP_HULLS; };
+
 	const auto IsFinite = [](const FlightPoint& Position) {
 		return std::all_of(Position.begin(), Position.end(), [](double Value) { return std::isfinite(Value); });
 	};
+
 	if (!ActiveFlightGraph || !IsValidHull(PreferredHull) || !IsValidHull(FallbackHull) || !IsFinite(Start) ||
 	    !IsFinite(End) || !std::isfinite(MaxShortfall) || MaxShortfall < 0)
 	{
 		return false;
 	}
 
-	return ActiveFlightGraph->FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, OutPoints, OutSegmentHulls);
+	return ActiveFlightGraph->FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, OutPoints);
 }
