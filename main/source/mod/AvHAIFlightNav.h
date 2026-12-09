@@ -27,7 +27,7 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 void AIFLIGHT_UnloadNavMesh();
 
 // The last point must be within MaxShortfall world units of ToLocation.
-// If requested, OutSegmentHulls[i] is the SDK hull for OutPoints[i] to OutPoints[i + 1].
+// If FromLocation is blocked, the first segment starts at the nearest point in an allowed hull.
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,
                        float MaxShortfall, std::vector<FlightPathNode>& OutPoints);
 

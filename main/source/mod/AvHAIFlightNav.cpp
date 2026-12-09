@@ -1026,12 +1026,49 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	// Each directed portal is a state. Also seed every allowed cell that contains the start.
 	const int firstStart = 2 * int(Portals.size());
 	std::vector<int> starts;
-	for (int i = 0; i < int(Cells.size()); ++i)
-		if (allowed(Cells[i].Hull) && Cells[i].Bounds.Distance(Start) <= GeometryEpsilon * GeometryEpsilon &&
-		    Cells[i].Contains(Start))
-			starts.push_back(i);
+	const auto CollectStartCells = [&]
+	{
+		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
+		{
+			const auto& Cell = Cells[CellIndex];
+			if (allowed(Cell.Hull) && Cell.Bounds.Distance(Start) <= GeometryEpsilon * GeometryEpsilon &&
+			    Cell.Contains(Start))
+			{
+				starts.push_back(CellIndex);
+			}
+		}
+	};
+	CollectStartCells();
 	if (starts.empty())
-		return false;
+	{
+		// A point on the floor can be inside the expanded collision hull.
+		FlightPoint SnappedStart{};
+		double BestDistance = infinity;
+		int BestCell = -1;
+		for (int CellIndex = 0; CellIndex < int(Cells.size()); ++CellIndex)
+		{
+			const auto& Cell = Cells[CellIndex];
+			if (!allowed(Cell.Hull) || Cell.Bounds.Distance(Start) > BestDistance) { continue; }
+
+			FlightPoint Candidate;
+			if (!Cell.GetClosestOutput(Start, Candidate)) { continue; }
+
+			const double Distance = DistanceSquared(Start, Candidate);
+			const bool bPreferCandidate = BestCell >= 0 && Cell.Hull == PreferredHull &&
+				Cells[BestCell].Hull != PreferredHull;
+			if (Distance < BestDistance || (Distance == BestDistance && bPreferCandidate))
+			{
+				SnappedStart = Candidate;
+				BestDistance = Distance;
+				BestCell = CellIndex;
+			}
+		}
+		if (BestCell < 0) { return false; }
+
+		Start = SnappedStart;
+		CollectStartCells();
+		if (starts.empty()) { starts.push_back(BestCell); }
+	}
 	const auto position = [&](int state) { return state >= firstStart ? Start : Portals[state / 2].Center; };
 	const auto cellFor = [&](int state) {
 		return state >= firstStart ? starts[state - firstStart] : Portals[state / 2].Cells[1 - state % 2];
