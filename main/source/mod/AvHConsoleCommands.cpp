@@ -1572,7 +1572,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 				{
 					for (int32 i = 0; i < Points.size(); i++)
 					{
-						UTIL_DrawLine(INDEXENT(1), Points[i].FromLocation, Points[i + 1].ToLocation, 20.0f);
+						UTIL_DrawLine(INDEXENT(1), Points[i].FromLocation, Points[i].ToLocation, 20.0f);
 					}
 				}
 			}

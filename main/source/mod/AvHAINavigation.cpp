@@ -15,6 +15,7 @@
 #include "AvHAITask.h"
 #include "AvHAIWeaponHelper.h"
 #include "AvHAIConfig.h"
+#include "AvHAIFlightNav.h"
 
 #include "AvHWeldable.h"
 #include "AvHServerUtil.h"
@@ -292,6 +293,43 @@ Vector AINAV_AdjustPointForPathfinding(const NavAgentProfile* NavProfile, const 
 	return ProjectedPoint;
 }
 
+bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
+{
+	ResultPath->ClearFlightData();
+
+	if (!NavProfile || !NavProfile->IsValid()) { return false; }
+
+	if (vEquals(FromLocation, ToLocation)) { return false; }
+
+	std::vector<FlightPathNode> FlightNodes;
+
+	const bool bFoundFlight = AIFLIGHT_FindPath(FromLocation, ToLocation, NavProfile->AgentStandHullIndex, NavProfile->AgentCrouchHullIndex, MaxAcceptableDistance, FlightNodes);
+
+	if (!bFoundFlight) { return false; }
+
+	for (const FlightPathNode& FlightNode : FlightNodes)
+	{
+		AvHAIPathNode NewNode;
+
+		NewNode.FromLocation = FlightNode.FromLocation;
+		NewNode.FromNavMeshLocation = FlightNode.FromLocation;
+		NewNode.FromFloorLocation = UTIL_FindFloor(FlightNode.FromLocation);
+		NewNode.ToFloorLocation = UTIL_FindFloor(FlightNode.ToLocation);
+		NewNode.ToLocation = FlightNode.ToLocation;
+		NewNode.ToNavMeshLocation = FlightNode.ToLocation;
+		NewNode.MovementArea = (FlightNode.bCrouch)
+			? EAINavArea::NAV_AREA_CROUCH
+			: EAINavArea::NAV_AREA_WALK;
+		NewNode.MovementFlag = UTIL_IsPointInSwimArea(NewNode.ToLocation)
+			? EAINavMovementFlag::NAV_FLAG_SWIM
+			: EAINavMovementFlag::NAV_FLAG_FLY;
+
+		ResultPath->FlightPathNodes.push_back(NewNode);
+	}
+
+	return true;
+}
+
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
 {
 	ResultPath->Clear();
@@ -317,7 +355,7 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 				StartPoint.ToLocation = ToLocation;
 				StartPoint.ToFloorLocation = UTIL_FindFloor(ToLocation);
 				StartPoint.MovementArea = EAINavArea::NAV_AREA_WALK;
-				StartPoint.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
+				StartPoint.MovementFlag = EAINavMovementFlag::NAV_FLAG_SWIM;
 
 				ResultPath->PathNodes.push_back(StartPoint);
 				ResultPath->DesiredDestination = ToLocation;
@@ -544,7 +582,7 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 	{
 		AvHAIPathNode FinalSwimBit;
 		FinalSwimBit.MovementArea = EAINavArea::NAV_AREA_WALK;
-		FinalSwimBit.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
+		FinalSwimBit.MovementFlag = EAINavMovementFlag::NAV_FLAG_SWIM;
 		FinalSwimBit.FromLocation = ResultPath->PathNodes.back().ToLocation;
 		FinalSwimBit.ToLocation = ToLocation;
 		FinalSwimBit.FromFloorLocation = UTIL_FindFloor(FinalSwimBit.FromLocation);
@@ -568,11 +606,6 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 
 		CurrentNode->ToLocation.z = CurrentZ;
 		NextNode->FromLocation = CurrentNode->ToLocation;
-	}
-
-	if (NavProfile->bFlyingProfile)
-	{
-		AINAV_AdjustPathForFlight(ResultPath);
 	}
 
 	ResultPath->DesiredDestination = ToLocation;
@@ -1202,6 +1235,7 @@ bool AINAV_AddTriggerMovementTask(const NavAgentProfile* NavProfile, const Vecto
 	if (TriggerTargetRef && TriggerTargetRef->IsValid() && TriggerTargetRef->Type == EAIDynamicMapObjectType::MAPOBJECT_TRAIN)
 	{
 		AvHAIPath TestPath;
+
 		const bool bSuccess = AINAV_FindPathClosestToPoint(NavProfile, StartPoint, DesiredEndPoint, &TestPath, max_ai_use_reach);
 
 		if (bSuccess)
@@ -1456,6 +1490,8 @@ bool AINAV_IsPathPointComplete(const NavAgentProfile* NavProfile, const edict_t*
 	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
 	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
 		return AINAV_IsPhaseGateMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
+	case EAINavMovementFlag::NAV_FLAG_FLY:
+		return AINAV_IsFlyMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
 	default:
 		return AINAV_IsWalkMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
 	}
@@ -1598,6 +1634,13 @@ bool AINAV_IsPhaseGateMoveComplete(const NavAgentProfile* NavProfile, const edic
 	if (!AIPlayer || !CurrentPathNode || !CurrentPathNode->IsValidMove()) { return true; }
 
 	return vPointOverlaps3D(CurrentPathNode->ToLocation, AIPlayer->v.absmin, AIPlayer->v.absmax) || vDist2DSq(AIPlayer->v.origin, CurrentPathNode->ToLocation) < sqrf(32.0f);
+}
+
+bool AINAV_IsFlyMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode)
+{
+	if (!AIPlayer || !CurrentPathNode || !CurrentPathNode->IsValidMove()) { return true; }
+
+	return vDist3DSq(AIPlayer->v.origin, CurrentPathNode->ToLocation) < sqrf(8.0f);
 }
 
 bool AINAV_IsWallClimbMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode)
@@ -1950,4 +1993,15 @@ bool AINAV_TraceMovementSegment(const Vector MoveOrigin, const Vector Direction,
 	}
 
 	return true;
+}
+
+bool AvHAIPath::GenerateFlightPath()
+{
+	if (!IsValidPath()) { return false; }
+
+	bGeneratedFlightPath = AINAV_FindFlightPathClosestToPoint(&GeneratedWithProfile, GetStartPoint(), GetFinalDestination(), this, 32.0f);
+
+	bTriedGeneratingFlightPath = true;
+
+	return bGeneratedFlightPath;
 }

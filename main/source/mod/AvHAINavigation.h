@@ -122,21 +122,35 @@ typedef std::vector<AvHAIPathNode*> AvHAIMutablePathNodeList;
 struct AvHAIPath
 {
 	AvHAIPathList PathNodes;
+	AvHAIPathList FlightPathNodes;
 
+	NavAgentProfile GeneratedWithProfile;
 	Vector DesiredDestination = ZERO_VECTOR;
 	EAINavMovementFlag RequiredMoveFlags = EAINavMovementFlag::NAV_FLAG_NONE;
 	int32 CurrentNodeIndex = 0;
 	EAINavMeshIndex UsedNavMesh = EAINavMeshIndex::NAV_MESH_INVALID;
 	bool bIsPendingTermination = false;
+	bool bTriedGeneratingFlightPath = false;
+	bool bGeneratedFlightPath = false;
 
 	void Clear()
 	{
 		PathNodes.clear();
+		FlightPathNodes.clear();
 		RequiredMoveFlags = EAINavMovementFlag::NAV_FLAG_NONE;
 		CurrentNodeIndex = 0;
 		DesiredDestination = ZERO_VECTOR;
 		UsedNavMesh = EAINavMeshIndex::NAV_MESH_INVALID;
 		bIsPendingTermination = false;
+		bTriedGeneratingFlightPath = false;
+		bGeneratedFlightPath = false;
+	}
+
+	void ClearFlightData()
+	{
+		FlightPathNodes.clear();
+		bTriedGeneratingFlightPath = false;
+		bGeneratedFlightPath = false;
 	}
 
 	bool IsValidPath() const
@@ -157,6 +171,8 @@ struct AvHAIPath
 
 		return &PathNodes[CurrentNodeIndex];
 	}
+
+	bool GenerateFlightPath();
 
 	void JumpToPathNode(const AvHAIPathNode* PathNode)
 	{
@@ -254,6 +270,13 @@ struct AvHAIPath
 	int32 GetPathSize() const
 	{
 		return PathNodes.size();
+	}
+
+	Vector GetStartPoint() const
+	{
+		if (!IsValidPath()) { return ZERO_VECTOR; }
+
+		return PathNodes[0].FromLocation;
 	}
 
 	Vector GetFinalDestination() const
@@ -357,6 +380,7 @@ Vector AINAV_GetLadderMountPoint(const edict_t* MountLadder, const Vector StartP
 
 Vector AINAV_AdjustPointForPathfinding(const NavAgentProfile* NavProfile, const Vector& Point);
 
+bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance);
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance);
 void AINAV_AdjustPathForFlight(AvHAIPath* Path);
 
@@ -384,6 +408,7 @@ bool AINAV_IsLadderMoveComplete(const NavAgentProfile* NavProfile, const edict_t
 bool AINAV_IsObstacleMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode);
 bool AINAV_IsPhaseGateMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode);
 bool AINAV_IsWallClimbMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode);
+bool AINAV_IsFlyMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode);
 
 bool AINAV_IsOffPathNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffWalkNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);

@@ -154,7 +154,9 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 	if (AINAV_IsOffPathNode(NavProfile, Edict, CurrentPathNode))
 	{
-		const bool bSucceededRegen = AINAV_FindPathClosestToPoint(NavProfile, UTIL_GetFloorUnderEntity(Edict), Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius());
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSucceededRegen = AINAV_FindPathClosestToPoint(NavProfile, FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius());
 
 		if (!bSucceededRegen)
 		{
@@ -351,11 +353,14 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
 
+	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, OwningAIPlayer->GetLocation());
+
+	OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
 	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
 	NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
 	NextFrameMovementInput.bSnapView = true;
 
-	NextFrameMovementInput.VelocityOverride = vGetNormalized(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation()) * 100.0f;
+	NextFrameMovementInput.VelocityOverride = vGetNormalized(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation()) * 200.0f;
 
 	return true;
 }
@@ -2207,7 +2212,9 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		{
 			AvHAIMoveTask NewDestinationTask;
 
-			const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->FromLocation, nullptr, NewDestinationTask);
+			const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+			const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask);
 
 			if (bSuccess)
 			{
@@ -2262,7 +2269,9 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 				{
 					AvHAIMoveTask NewDestinationTask;
 
-					const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
+					const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+					const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
 
 					if (bSuccess)
 					{
@@ -2305,7 +2314,9 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	{
 		AvHAIMoveTask NewDestinationTask;
 
-		const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
 
 		if (bSuccess)
 		{
@@ -2337,7 +2348,9 @@ bool AvHAIMoveComponent::NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Pl
 	{
 		AvHAIMoveTask NewDestinationTask;
 
-		const bool bSuccess = AINAV_AddMoveMovementTask(&NavProfile, UTIL_GetFloorUnderEntity(Edict), CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_AddMoveMovementTask(&NavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
 
 		if (bSuccess)
 		{
@@ -2837,6 +2850,7 @@ bool AvHAIMoveComponent::CanAbortCurrentMove()
 	case EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2:
 	case EAINavMovementFlag::NAV_FLAG_WALK:
 	case EAINavMovementFlag::NAV_FLAG_WELD:
+	case EAINavMovementFlag::NAV_FLAG_FLY:
 		return true;
 	default:
 		return false;
@@ -3063,7 +3077,9 @@ EAINavMoveResult AvHAIMoveComponent::ProgressWeldTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
 
 		if (!bSuccess)
 		{
@@ -3129,7 +3145,9 @@ EAINavMoveResult AvHAIMoveComponent::ProgressObtainWeaponTask(AvHAIMoveTask* Mov
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(BotLocation, TargetObject);
 
-		const bool bSuccess = AINAV_FindPathClosestToPoint(&CheckNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, kArmoryBuildDistance);
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_FindPathClosestToPoint(&CheckNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, kArmoryBuildDistance);
 
 		if (!bSuccess)
 		{
@@ -3328,7 +3346,9 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
 
 		if (!bSuccess)
 		{
@@ -3639,20 +3659,20 @@ EAINavMoveResult AvHAIMoveComponent::ProgressMoveTask(AvHAIMoveTask* MoveTask)
 
 	if (!MoveTask->HasPath() || MoveTask->TaskPath.UsedNavMesh != ActiveNavProfile->MeshIndex)
 	{
-		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, UTIL_GetFloorUnderEntity(Edict), MoveTask->TaskLocation, &MoveTask->TaskPath, OwningAIPlayer->GetPlayerRadius());
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, MoveTask->TaskLocation, &MoveTask->TaskPath, OwningAIPlayer->GetPlayerRadius());
 
 		if (!bSuccess)
 		{
-			const Vector FloorLocation = UTIL_GetFloorUnderEntity(Edict);
-
 			AvHAIPath TestPath;
-			const bool bFoundPath = AINAV_FindPathClosestToPoint(ActiveNavProfile, MoveTask->TaskLocation, FloorLocation, &TestPath, 200.0f);
+			const bool bFoundPath = AINAV_FindPathClosestToPoint(ActiveNavProfile, MoveTask->TaskLocation, FromLocation, &TestPath, 200.0f);
 
 			if (bFoundPath)
 			{
 				Vector PathEndPoint = TestPath.GetFinalDestination();
 
-				if (vDist2DSq(PathEndPoint, FloorLocation) < sqrf(5.0f))
+				if (vDist2DSq(PathEndPoint, FromLocation) < sqrf(5.0f))
 				{
 					const AvHAIPathNode* PenultimatePathNode = TestPath.GetNodeAtIndex(TestPath.GetPathSize() - 1);
 
@@ -3702,7 +3722,9 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const bool bSuccess = AINAV_FindPathClosestToPoint(&NavProfile, UTIL_GetFloorUnderEntity(Edict), ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
+		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+		const bool bSuccess = AINAV_FindPathClosestToPoint(&NavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
 
 		if (!bSuccess)
 		{
