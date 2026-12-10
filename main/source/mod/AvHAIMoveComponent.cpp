@@ -52,6 +52,11 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 {
 	if (!OwningAIPlayer || !Path || !Path->IsValidPath()) { return EAINavMoveResult::NAV_MOVE_NOPATH; }
 
+	if (!Path->bTriedGeneratingFlightPath)
+	{
+		Path->GenerateFlightPath();
+	}
+
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
 	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
 
@@ -79,29 +84,6 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 	const Vector FloorLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
 
 	const bool bHasReachedPlatform = AINAV_IsPointDirectlyReachable(OwningAIPlayer->GetNavProfile(), FloorLocation, CurrentPathNode->ToLocation, Vector(16.0f, 16.0f, 32.0f));
-
-	if (OwningAIPlayer->IsInWater())
-	{
-		TraceResult Hit;
-
-		AvHAIMutablePathNodeList FutureNodeList = Path->GetMutableFuturePathNodeList();
-
-		for (AvHAIPathNode* ThisNode : FutureNodeList)
-		{
-			if (!UTIL_IsPointInSwimArea(ThisNode->ToLocation)) { break; }
-
-			UTIL_TraceHull(OwningAIPlayer->GetLocation(), ThisNode->ToLocation, ignore_monsters, head_hull, nullptr, &Hit);
-
-			if (!Hit.fAllSolid && !Hit.fStartSolid && Hit.flFraction >= 1.0f)
-			{
-				Path->JumpToPathNode(ThisNode);
-				ThisNode->FromLocation = OwningAIPlayer->GetLocation();
-			}
-		}
-
-		CurrentPathNode = Path->GetCurrentPathNode();
-		NextPathNode = Path->GetNextPathNode();
-	}
 
 	if (IsPlayerStandingOnPlayer(OwningAIPlayer->Edict) && CurrentPathNode->MovementFlag != EAINavMovementFlag::NAV_FLAG_LADDER)
 	{
@@ -352,15 +334,66 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 	if (!Path || !Path->IsValidPath()) { return false; }
 
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
 
-	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, OwningAIPlayer->GetLocation());
+	const Vector FlyDirection = vGetNormalized(CurrentPathNode->ToLocation - BotLocation);
 
-	OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
-	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
-	NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
+	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, BotLocation);
+
+	if (!vEquals(ClosestPointOnLine, CurrentPathNode->FromLocation, 5.0f) && !vEquals(ClosestPointOnLine, CurrentPathNode->ToLocation, 5.0f))
+	{
+		if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(5.0f))
+		{
+			OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
+		}
+	}
+
+	const float CurrentSpeed = OwningAIPlayer->GetVelocity().Length();
+
+	NextFrameMovementInput.VelocityOverride = FlyDirection * CurrentSpeed;
+
+	if (CurrentSpeed < 500.0f)
+	{
+		if (gpGlobals->time - NextFrameMovementInput.LastFlapTime < 0.2f)
+		{
+			NextFrameMovementInput.Button |= IN_JUMP;
+		}
+		else
+		{
+			NextFrameMovementInput.LastFlapTime = gpGlobals->time;
+		}
+	}
+	else
+	{
+		NextFrameMovementInput.Button |= IN_JUMP;
+	}
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(FlyDirection);
+	NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetLocation() + (FlyDirection * 1000.0f);
 	NextFrameMovementInput.bSnapView = true;
 
-	NextFrameMovementInput.VelocityOverride = vGetNormalized(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation()) * 200.0f;
+	return true;
+}
+
+bool AvHAIMoveComponent::NewSwimMove(AvHAIPath* Path)
+{
+	if (!Path || !Path->IsValidPath()) { return false; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
+
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - BotLocation);
+	NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
+
+	if (OwningAIPlayer->CanCrouch())
+	{
+		const bool bShouldCrouch = (CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
+			|| (NextPathNode && NextPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH && vDist3DSq(BotLocation, NextPathNode->FromLocation) < sqrf(50.0f));
+
+		NextFrameMovementInput.bShouldCrouch = bShouldCrouch;
+	}
 
 	return true;
 }
@@ -601,6 +634,12 @@ bool AvHAIMoveComponent::NextSwimMove(AvHAIPath* Path)
 	if (!Path || !Path->IsValidPath()) { return false; }
 
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_SWIM))
+	{
+		return NewSwimMove(Path);
+	}
+
 	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
 
 	const Vector CurrentPosition = OwningAIPlayer->GetLocation();
@@ -689,16 +728,7 @@ bool AvHAIMoveComponent::NextSwimMove(AvHAIPath* Path)
 
 			if (TopOfHitbox.z > MountLadder->v.absmin.z)
 			{
-				Vector ClosestPointOnLadder = UTIL_GetClosestPointOnEntityToLocation(LadderMountPoint, MountLadder);
-				Vector MountAngle = vGetNormalized2D(ClosestPointOnLadder - LadderMountPoint);
-				Vector BotAngle = vGetNormalized2D(ClosestPointOnLadder - CurrentPosition);
-
-				float Dot = vDotProduct2D(MountAngle, BotAngle);
-
-				if (Dot > 0.9f)
-				{
-					LadderMountPoint = ClosestPointOnLadder;
-				}
+				LadderMountPoint = UTIL_GetCentreOfEntity(MountLadder);
 			}
 
 			NextFrameMovementInput.RequiredLookLocation = LadderMountPoint;
@@ -777,6 +807,9 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 			break;
 		case EAINavMovementFlag::NAV_FLAG_FLY:
 			bMadeMove = NewFlightMove(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_SWIM:
+			bMadeMove = NewSwimMove(Path);
 			break;
 		default:
 			bMadeMove = NewGroundMove(Path);

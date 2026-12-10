@@ -137,6 +137,7 @@ struct AvHAIPath
 	{
 		PathNodes.clear();
 		FlightPathNodes.clear();
+		GeneratedWithProfile = NavAgentProfile();
 		RequiredMoveFlags = EAINavMovementFlag::NAV_FLAG_NONE;
 		CurrentNodeIndex = 0;
 		DesiredDestination = ZERO_VECTOR;

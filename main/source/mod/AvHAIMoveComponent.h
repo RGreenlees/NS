@@ -53,6 +53,7 @@ struct AvHAIMovementInput
 	bool			bSnapView = false; // For this frame, should the bot forcefully snap its view to the target position?
 	bool			bShouldWalk = false;
 	bool			bShouldCrouch = false;
+	float			LastFlapTime = 0.0f; // How long ago did a lerk last flap their wings?
 
 	void Clear()
 	{
@@ -130,6 +131,7 @@ struct AvHAIMoveComponent
 	bool NewPhaseGateMove(AvHAIPath* Path);
 	bool NewLeapMove(AvHAIPath* Path);
 	bool NewFlightMove(AvHAIPath* Path);
+	bool NewSwimMove(AvHAIPath* Path);
 	bool NewWallClimbMove(AvHAIPath* Path);
 	bool NewBlinkClimbMove(AvHAIPath* Path);
 

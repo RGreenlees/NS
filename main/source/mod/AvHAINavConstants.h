@@ -459,6 +459,11 @@ inline void GetDebugColorForFlag(EAINavMovementFlag Flag, unsigned char& R, unsi
 			G = 170;
 			B = 255;
 			break;
+		case EAINavMovementFlag::NAV_FLAG_SWIM:
+			R = 0;
+			G = 0;
+			B = 128;
+			break;
 		case EAINavMovementFlag::NAV_FLAG_FATALFALL:
 			R = 44;
 			G = 0;
@@ -531,6 +536,9 @@ inline void GetFlagName(EAINavMovementFlag Flag, char* outName)
 			break;
 		case EAINavMovementFlag::NAV_FLAG_FLY:
 			sprintf(outName, "Fly");
+			break;
+		case EAINavMovementFlag::NAV_FLAG_SWIM:
+			sprintf(outName, "Swim");
 			break;
 		case EAINavMovementFlag::NAV_FLAG_FATALFALL:
 			sprintf(outName, "Fatal Fall");
