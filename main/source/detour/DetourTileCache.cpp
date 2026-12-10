@@ -558,6 +558,8 @@ dtStatus dtTileCache::addOffMeshConnection(const float* spos, const float* epos,
 	con->userId = userId;
 	con->salt = salt;
 	con->state = DT_OFFMESH_NEW;
+	con->FromTileX = con->FromTileY = con->FromTileLayer = -1;
+	con->ToTileX = con->ToTileY = con->ToTileLayer = -1;
 	dtVcopy(&con->pos[0], spos);
 	dtVcopy(&con->pos[3], epos);
 	con->rad = radius;
@@ -782,20 +784,23 @@ dtStatus dtTileCache::update(const float /*dt*/, dtNavMesh* navmesh,
 			}
 			else if (req->action == REQUEST_OFFMESH_REMOVE)
 			{
-				// Prepare to remove obstacle.
-				con->state = DT_OFFMESH_REMOVING;
-				// Add tiles to update list.
-
-				navmesh->unconnectOffMeshLink(con);
-
-				if (m_nupdate < MAX_UPDATE)
+				// A failed add may never have acquired a source tile.
+				const dtCompressedTileRef tileRef = getTileRef(
+					getTileAt(con->FromTileX, con->FromTileY, con->FromTileLayer));
+				if (tileRef && !contains(m_update, m_nupdate, tileRef))
 				{
-					dtCompressedTile* Tile = getTileAt(con->FromTileX, con->FromTileY, con->FromTileLayer);
-					dtCompressedTileRef TileRef = getTileRef(Tile);
-
-					if (!contains(m_update, m_nupdate, TileRef))
-						m_update[m_nupdate++] = TileRef;
+					if (m_nupdate == MAX_UPDATE)
+					{
+						const int RemainingRequests = m_nOffMeshReqs - i;
+						memmove(m_OffMeshReqs, req, RemainingRequests * sizeof(OffMeshRequest));
+						m_nOffMeshReqs = RemainingRequests;
+						bDeferredOffMeshRequests = true;
+						break;
+					}
+					m_update[m_nupdate++] = tileRef;
 				}
+				navmesh->unconnectOffMeshLink(con);
+				con->state = DT_OFFMESH_REMOVING;
 			}
 			else if (req->action == REQUEST_OFFMESH_REFRESH)
 			{

@@ -50,10 +50,11 @@ static void AIMESH_HandleFailedOffMeshConnection(NavMesh* FoundMesh)
 
 	char AreaName[64];
 	GetAreaName(static_cast<EAINavArea>(FailedConnection->area), AreaName);
-	UTIL_ClientPrintAll(HUD_PRINTCONSOLE, UTIL_VarArgs(
-		"Off Mesh Connection (%s) (%.1f %.1f %.1f) (%.1f %.1f %.1f) failed to deploy\n",
-		AreaName,
-		FromLocation.x, FromLocation.y, FromLocation.z,
+	g_engfuncs.pfnServerPrint(UTIL_VarArgs(
+		"ERROR: Off-mesh connection on %s, mesh %d (%s, flags 0x%x), "
+		"(%.1f %.1f %.1f) -> (%.1f %.1f %.1f) failed to deploy\n",
+		STRING(gpGlobals->mapname), static_cast<int>(FoundMesh->MeshIndex),
+		AreaName, FailedConnection->flags, FromLocation.x, FromLocation.y, FromLocation.z,
 		ToLocation.x, ToLocation.y, ToLocation.z));
 
 	FoundMesh->NavMeshRef->unconnectOffMeshLink(FailedConnection);
@@ -529,7 +530,12 @@ EAINavMeshLoadResult AIMESH_LoadNavMesh(const char* MapName)
 			Vector Start = UTIL_VecDetourToGoldSrc(def.pos);
 			Vector End = UTIL_VecDetourToGoldSrc(&def.pos[3]);
 
-			AIMESH_AddOffMeshConnectionInternal(NewIndex, Start, End, static_cast<EAINavArea>(def.area), static_cast<EAINavMovementFlag>(def.flags), def.bBiDir, NewConnectionHandle, false);
+			if (!AIMESH_AddOffMeshConnectionInternal(NewIndex, Start, End, static_cast<EAINavArea>(def.area), static_cast<EAINavMovementFlag>(def.flags), def.bBiDir, NewConnectionHandle, false))
+			{
+				g_engfuncs.pfnServerPrint(UTIL_VarArgs(
+					"ERROR: Off-mesh connection %d on %s, mesh %d (flags 0x%x) could not be queued\n",
+					ii + 1, MapName, i, def.flags));
+			}
 		}
 
 		fseek(OpenedNavFile, tcHeader.NavHintsOffset, SEEK_SET);
