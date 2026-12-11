@@ -554,6 +554,15 @@
     <ClCompile Include="..\mod\AvHAINavMesh.cpp">
       <Filter>mod\bots</Filter>
     </ClCompile>
+    <ClCompile Include="..\mod\AvHAIMoveComponent.cpp">
+      <Filter>mod\bots</Filter>
+    </ClCompile>
+    <ClCompile Include="..\mod\AvHAIViewComponent.cpp">
+      <Filter>mod\bots</Filter>
+    </ClCompile>
+    <ClCompile Include="..\mod\AvHAIFlightNav.cpp">
+      <Filter>mod\bots</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="activity.h">
@@ -986,6 +995,15 @@
       <Filter>mod\bots</Filter>
     </ClInclude>
     <ClInclude Include="..\mod\AvHAINavConstants.h">
+      <Filter>mod\bots</Filter>
+    </ClInclude>
+    <ClInclude Include="..\mod\AvHAIMoveComponent.h">
+      <Filter>mod\bots</Filter>
+    </ClInclude>
+    <ClInclude Include="..\mod\AvHAIViewComponent.h">
+      <Filter>mod\bots</Filter>
+    </ClInclude>
+    <ClInclude Include="..\mod\AvHAIFlightNav.h">
       <Filter>mod\bots</Filter>
     </ClInclude>
   </ItemGroup>

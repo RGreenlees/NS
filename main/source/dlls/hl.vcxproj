@@ -250,9 +250,11 @@
   <ItemGroup>
     <ClCompile Include="..\mod\AvHAICommander.cpp" />
     <ClCompile Include="..\mod\AvHAIConfig.cpp" />
+    <ClCompile Include="..\mod\AvHAIFlightNav.cpp" />
     <ClCompile Include="..\mod\AvHAIHelper.cpp" />
     <ClCompile Include="..\mod\AvHAIMapData.cpp" />
     <ClCompile Include="..\mod\AvHAIMath.cpp" />
+    <ClCompile Include="..\mod\AvHAIMoveComponent.cpp" />
     <ClCompile Include="..\mod\AvHAINavigation.cpp" />
     <ClCompile Include="..\mod\AvHAINavMesh.cpp" />
     <ClCompile Include="..\mod\AvHAIPlayer.cpp" />
@@ -261,6 +263,7 @@
     <ClCompile Include="..\mod\AvHAISoundQueue.cpp" />
     <ClCompile Include="..\mod\AvHAITactical.cpp" />
     <ClCompile Include="..\mod\AvHAITask.cpp" />
+    <ClCompile Include="..\mod\AvHAIViewComponent.cpp" />
     <ClCompile Include="..\mod\AvHAIWeaponHelper.cpp" />
     <ClCompile Include="animating.cpp">
       <Optimization Condition="'$(Configuration)|$(Platform)'=='Server - Debug|Win32'">Disabled</Optimization>
@@ -1387,9 +1390,11 @@
     <ClInclude Include="..\mod\AvHAICommander.h" />
     <ClInclude Include="..\mod\AvHAIConfig.h" />
     <ClInclude Include="..\mod\AvHAIConstants.h" />
+    <ClInclude Include="..\mod\AvHAIFlightNav.h" />
     <ClInclude Include="..\mod\AvHAIHelper.h" />
     <ClInclude Include="..\mod\AvHAIMapData.h" />
     <ClInclude Include="..\mod\AvHAIMath.h" />
+    <ClInclude Include="..\mod\AvHAIMoveComponent.h" />
     <ClInclude Include="..\mod\AvHAINavConstants.h" />
     <ClInclude Include="..\mod\AvHAINavigation.h" />
     <ClInclude Include="..\mod\AvHAINavMesh.h" />
@@ -1399,6 +1404,7 @@
     <ClInclude Include="..\mod\AvHAISoundQueue.h" />
     <ClInclude Include="..\mod\AvHAITactical.h" />
     <ClInclude Include="..\mod\AvHAITask.h" />
+    <ClInclude Include="..\mod\AvHAIViewComponent.h" />
     <ClInclude Include="..\mod\AvHAIWeaponHelper.h" />
     <ClInclude Include="activity.h" />
     <ClInclude Include="activitymap.h" />
