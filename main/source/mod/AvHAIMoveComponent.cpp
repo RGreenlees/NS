@@ -340,6 +340,7 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, BotLocation);
 
+	// If we are comfortably on this path node, then ensure we stay snapped to it. This prevents straying in tight sections and clipping on geometry edges
 	if (!vEquals(ClosestPointOnLine, CurrentPathNode->FromLocation, 5.0f) && !vEquals(ClosestPointOnLine, CurrentPathNode->ToLocation, 5.0f))
 	{
 		if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(5.0f))
@@ -348,12 +349,14 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 		}
 	}
 
+	// This just ensures we never stray off course, as when we're in the air this could result in us getting stuck in ways that are hard to escape
 	const float CurrentSpeed = OwningAIPlayer->GetVelocity().Length();
-
 	NextFrameMovementInput.VelocityOverride = FlyDirection * CurrentSpeed;
 
+	// Make sure we're going at a decent speed, flap our wings if not, or glide if we are
 	if (CurrentSpeed < 500.0f)
 	{
+		// To flap, we just release jump for a single frame and reapply it next frame. We flap 5x per second until we reach our desired speed
 		if (gpGlobals->time - NextFrameMovementInput.LastFlapTime < 0.2f)
 		{
 			NextFrameMovementInput.Button |= IN_JUMP;
@@ -370,7 +373,6 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(FlyDirection);
 	NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetLocation() + (FlyDirection * 1000.0f);
-	NextFrameMovementInput.bSnapView = true;
 
 	return true;
 }
