@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include "AvHAIHelper.h"
 
 namespace
 {
@@ -373,7 +374,8 @@ ConvexVolume ClipVolume(const ConvexVolume& Volume, const FlightPlane& plane, Fl
 		FlightPolygon clipped;
 		auto previous = face.back();
 		auto before = plane.Distance(previous);
-		for (auto point : face)
+
+		for (const auto& point : face)
 		{
 			const auto after = plane.Distance(point);
 			if ((before < 0) != (after < 0))
@@ -391,14 +393,19 @@ ConvexVolume ClipVolume(const ConvexVolume& Volume, const FlightPlane& plane, Fl
 			previous = point;
 			before = after;
 		}
+
 		if (clipped.size() >= 3)
 			result.push_back(std::move(clipped));
 	}
 	if (cap.size() >= 3)
 	{
 		FlightPoint Center{};
-		for (auto p : cap)
+
+		for (const auto& p : cap)
+		{
 			Center = AddScaled(Center, p, 1.0 / cap.size());
+		}
+
 		const FlightPoint axis = std::abs(plane.Normal[2]) > 0.9 ? FlightPoint{1, 0, 0} : FlightPoint{0, 0, 1};
 		const auto u = Cross(plane.Normal, axis), v = Cross(plane.Normal, u);
 		const auto angle = [&](FlightPoint p) {
@@ -416,13 +423,17 @@ ConvexVolume ClipVolume(const ConvexVolume& Volume, const FlightPlane& plane, Fl
 std::array<bool, 2> ClassifyVolume(const ConvexVolume& Volume, const FlightPlane& plane)
 {
 	std::array<bool, 2> sides{};
+
 	for (const auto& face : Volume)
-		for (auto point : face)
+	{
+		for (const auto& point : face)
 		{
 			const auto Distance = plane.Distance(point);
 			sides[0] |= Distance > GeometryEpsilon;
 			sides[1] |= Distance < -GeometryEpsilon;
 		}
+	}
+
 	return sides;
 }
 
@@ -432,12 +443,16 @@ double MeasureVolume(const ConvexVolume& Volume)
 		return 0;
 	FlightPoint Center{};
 	std::size_t count = 0;
+
 	for (const auto& face : Volume)
-		for (auto p : face)
+	{
+		for (const auto& p : face)
 		{
 			Center = AddScaled(Center, p);
 			++count;
 		}
+	}
+
 	Center = AddScaled({}, Center, 1.0 / count);
 	double result = 0;
 	for (const auto& face : Volume)
@@ -456,7 +471,8 @@ FlightPolygon ClipPolygon(const FlightPolygon& polygon, const FlightPlane& plane
 	FlightPolygon result;
 	auto prev = polygon.back();
 	double before = plane.Distance(prev);
-	for (auto p : polygon)
+
+	for (const auto& p : polygon)
 	{
 		double after = plane.Distance(p);
 		if (std::abs(before) > epsilon && std::abs(after) > epsilon && (before < 0) != (after < 0))
@@ -466,6 +482,7 @@ FlightPolygon ClipPolygon(const FlightPolygon& polygon, const FlightPlane& plane
 		prev = p;
 		before = after;
 	}
+
 	return result;
 }
 
@@ -519,12 +536,16 @@ FlightBounds GetVolumeBounds(const ConvexVolume& Volume)
 {
 	FlightBounds Bounds{Volume.front().front(), Volume.front().front()};
 	for (const auto& face : Volume)
-		for (auto p : face)
+	{
+		for (const auto& p : face)
+		{
 			for (int i = 0; i < 3; ++i)
 			{
 				Bounds.Mins[i] = std::min(Bounds.Mins[i], p[i]);
 				Bounds.Maxs[i] = std::max(Bounds.Maxs[i], p[i]);
 			}
+		}
+	}
 	return Bounds;
 }
 
@@ -540,12 +561,16 @@ struct FlightCell
 	FlightCell(const ConvexVolume& Volume, int hullIndex) : Bounds(GetVolumeBounds(Volume)), Hull(hullIndex)
 	{
 		std::size_t count = 0;
+
 		for (const auto& face : Volume)
-			for (auto point : face)
+		{
+			for (const auto& point : face)
 			{
 				Interior = AddScaled(Interior, point);
 				++count;
 			}
+		}
+
 		Interior = AddScaled({}, Interior, 1.0 / count);
 		for (const auto& face : Volume)
 		{
@@ -611,7 +636,8 @@ struct FlightCell
 			}
 			const auto& face = Faces[i];
 			auto before = face.back();
-			for (auto after : face)
+
+			for (const auto& after : face)
 			{
 				const auto edge = AddScaled(after, before, -1);
 				const auto length = Dot(edge, edge);
@@ -660,7 +686,8 @@ struct FlightPortal
 			return false;
 		const auto crossing = AddScaled(From, direction, Clamp(t, 0., 1.));
 		auto previous = Opening.back();
-		for (auto point : Opening)
+
+		for (const auto& point : Opening)
 		{
 			const auto edge = AddScaled(point, previous, -1);
 			const auto length = std::sqrt(Dot(edge, edge));
@@ -707,8 +734,10 @@ struct FlightGraph
 		if (Dot(Area, Area) <= PortalAreaEpsilon * PortalAreaEpsilon)
 			return;
 		FlightPoint Center{};
-		for (auto Point : Opening)
+
+		for (const auto& Point : Opening)
 			Center = AddScaled(Center, Point, 1.0 / Opening.size());
+
 		AddPortal(A, B, Center, std::move(Opening), Normal);
 	}
 
@@ -718,12 +747,16 @@ struct FlightGraph
 			return;
 		FlightPoint Sum{};
 		std::size_t Count = 0;
+
 		for (const auto& Face : Overlap)
-			for (auto Point : Face)
+		{
+			for (const auto& Point : Face)
 			{
 				Sum = AddScaled(Sum, Point);
 				++Count;
 			}
+		}
+
 		const auto Center = ToFlightPoint(ToVector(AddScaled({}, Sum, 1.0 / Count)));
 		if (Cells[A].Contains(Center) && Cells[B].Contains(Center))
 			AddPortal(A, B, Center);
@@ -950,12 +983,14 @@ struct FlightTree
 			if (branch.Cell >= 0)
 				continue;
 			bool front = false, back = false;
-			for (auto point : Opening)
+
+			for (const auto& point : Opening)
 			{
 				const auto Distance = branch.plane.Distance(point);
 				front |= Distance > GeometryEpsilon;
 				back |= Distance < -GeometryEpsilon;
 			}
+
 			if (front && back)
 			{
 				sides[side] = branch.Children[0];
@@ -1465,7 +1500,7 @@ bool HasValidBounds(const dmodel_t& Model)
 
 struct FlightBlocker
 {
-	int SerialNumber;
+	int SerialNumber = 0;
 	std::array<FlightModel, MAX_MAP_HULLS> Hulls;
 	std::vector<int> AffectedCells;
 
@@ -1638,6 +1673,7 @@ bool FlightNavigation::Rebuild(const edict_t* Entity, const FlightBlocker* Repla
 		}
 		Ranges[Cell] = {First, int(Updated.Cells.size())};
 	}
+
 	for (auto& Portal : Graph.Portals)
 	{
 		const int A = Remap[Portal.Cells[0]], B = Remap[Portal.Cells[1]];
@@ -1671,6 +1707,7 @@ bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int Pr
                         float MaxShortfall)
 {
 	const auto IsValidHull = [](int HullIndex) { return HullIndex > 0 && HullIndex < MAX_MAP_HULLS; };
+
 	return ActiveFlightNav && IsValidHull(PreferredHull) && IsValidHull(FallbackHull) &&
 		IsFinitePoint(Start) && IsFinitePoint(End) && std::isfinite(MaxShortfall) && MaxShortfall >= 0;
 }
@@ -1683,24 +1720,34 @@ void AIFLIGHT_UnloadNavMesh()
 
 bool AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
 {
-	if (!ActiveFlightNav || !Entity)
-		return false;
+	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return false; }
+
 	FlightBlocker Blocker{};
+
 	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker) || !ActiveFlightNav->Rebuild(Entity, &Blocker))
+	{
 		return false;
+	}
+
 	ActiveFlightNav->Blockers[Entity] = std::move(Blocker);
+
 	return true;
 }
 
 bool AIFLIGHT_RemoveBlockingEdict(const edict_t* Entity)
 {
-	if (!ActiveFlightNav || !Entity)
-		return false;
+	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return false; }
+
 	const auto Blocker = ActiveFlightNav->Blockers.find(Entity);
+
 	if (Blocker == ActiveFlightNav->Blockers.end() || Blocker->second.SerialNumber != Entity->serialnumber ||
 		!ActiveFlightNav->Rebuild(Entity, nullptr))
+	{
 		return false;
+	}
+
 	ActiveFlightNav->Blockers.erase(Blocker);
+
 	return true;
 }
 
