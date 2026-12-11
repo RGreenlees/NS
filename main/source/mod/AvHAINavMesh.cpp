@@ -560,6 +560,11 @@ EAINavMeshLoadResult AIMESH_LoadNavMesh(const char* MapName)
 	return EAINavMeshLoadResult::NAVMESH_LOAD_SUCCESS;
 }
 
+uint32_t AIMESH_GetNavMeshGeneration()
+{
+	return CurrentNavMeshGeneration;
+}
+
 void AIMESH_AddHintToNavmesh(EAINavMeshIndex TargetNavMesh, Vector Location, unsigned int HintFlags)
 {
 	if (!IsValidNavMeshIndex(static_cast<int>(TargetNavMesh))) { return; }

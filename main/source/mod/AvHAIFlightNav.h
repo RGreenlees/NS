@@ -24,7 +24,7 @@ struct FlightPathNode
 struct FlightBlockerHandle
 {
     std::uint32_t ObstacleId = 0;
-    std::uint64_t Generation = 0;
+    std::uint32_t Generation = 0;
 
     bool IsValid() const;
     void Invalidate() { *this = {}; }

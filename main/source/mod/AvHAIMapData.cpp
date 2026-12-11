@@ -2411,6 +2411,16 @@ void AIMAP_ApplyTempObstaclesToObject(DynamicMapObject* Object, EAINavArea Area)
 			CurrentPoint.y += CylinderRadius * 2.0f;
 		}
 	}
+
+	if (Area == EAINavArea::NAV_AREA_NULL)
+	{
+		FlightBlockerHandle NewFlightBlocker = AIFLIGHT_AddBlockingEdict(Object->Edict);
+
+		if (NewFlightBlocker.IsValid())
+		{
+			Object->FlightObstacles.push_back(NewFlightBlocker);
+		}
+	}
 }
 
 void AIMAP_RemoveAllTempObstaclesFromObject(DynamicMapObject* Object)
@@ -3085,7 +3095,15 @@ void DynamicMapObject::ClearTemporaryObstacles()
 		AIMESH_RemoveTemporaryObstacle(ThisObstacle);
 	}
 
+	for (auto ObsIt = FlightObstacles.begin(); ObsIt != FlightObstacles.end(); ObsIt++)
+	{
+		FlightBlockerHandle& ThisObstacle = (*ObsIt);
+
+		AIFLIGHT_RemoveBlockingEdict(ThisObstacle);
+	}
+
 	TempObstacles.clear();
+	FlightObstacles.clear();
 }
 
 void DynamicMapObject::Destroy()

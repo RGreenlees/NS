@@ -8,6 +8,7 @@
 
 #include <common/com_model.h>
 #include "AvHConstants.h"
+#include "AvHAINavMesh.h"
 #include <dlls/enginecallback.h>
 
 #undef min
@@ -231,14 +232,13 @@ bool IsBlockingBrush(const FlightBSPEntity& entity, std::string type, AIFlightDy
 	                                          "func_pendulum",
 	                                          "func_pushable",
 	                                          "func_vehicle",
-	                                          "func_vehiclecontrols",
-	                                          "func_vip_safetyzone",
 	                                          "func_wall_toggle",
 	                                          "func_water",
-	                                          "func_buyzone",
 	                                          "func_guntarget",
 	                                          "func_pushable_breakable",
-	                                          "func_elevator"};
+	                                          "func_elevator",
+											  "func_weldable" };
+
 	for (const auto& ignored : ignoredClasses)
 		if (type == ignored)
 			return false;
@@ -1705,7 +1705,7 @@ bool FlightNavigation::Rebuild(std::uint32_t ObstacleId, const FlightBlocker* Re
 }
 
 std::unique_ptr<FlightNavigation> ActiveFlightNav;
-std::uint64_t CurrentFlightNavGeneration = 0;
+std::uint32_t CurrentFlightNavGeneration = 0;
 
 bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int PreferredHull, int FallbackHull,
                         float MaxShortfall)
@@ -1726,7 +1726,6 @@ bool FlightBlockerHandle::IsValid() const
 void AIFLIGHT_UnloadNavMesh()
 {
 	ActiveFlightNav.reset();
-	++CurrentFlightNavGeneration;
 }
 
 FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
@@ -1745,8 +1744,10 @@ FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
 	if (ObstacleId == 0 || !ActiveFlightNav->Rebuild(ObstacleId, &Blocker)) { return {}; }
 
 	Blockers[ObstacleId] = std::move(Blocker);
+
 	if (bNewObstacle)
 		++ActiveFlightNav->NextObstacleId;
+
 	return {ObstacleId, CurrentFlightNavGeneration};
 }
 
@@ -1759,6 +1760,7 @@ bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove)
 
 	ActiveFlightNav->Blockers.erase(ObstacleToRemove.ObstacleId);
 	ObstacleToRemove.Invalidate();
+
 	return true;
 }
 
@@ -1766,10 +1768,13 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 {
 	AIFLIGHT_UnloadNavMesh();
 
+	CurrentFlightNavGeneration = AIMESH_GetNavMeshGeneration();
+
 	if (!MapName || !*MapName) { return false; }
 
 	const std::string BSPPath = std::string(getModDirectory()) + "/maps/" + MapName + ".bsp";
 	std::unique_ptr<FILE, decltype(&fclose)> BSPFile(fopen(BSPPath.c_str(), "rb"), fclose);
+
 	if (!BSPFile)
 	{
 		return false;
