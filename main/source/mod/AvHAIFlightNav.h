@@ -26,6 +26,13 @@ using AIFlightDynamicBrushFilter = bool (*)(const char* Classname);
 bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraDynamicBrush = nullptr);
 void AIFLIGHT_UnloadNavMesh();
 
+// Add or update a BSP brush blocker using its current origin and angles.
+// Use for brushes excluded from the static graph. Returns false if the update fails.
+bool AIFLIGHT_AddBlockingEdict(const edict_t* Entity);
+
+// Remove a registered blocker before its edict is recycled. Returns false if absent or the update fails.
+bool AIFLIGHT_RemoveBlockingEdict(const edict_t* Entity);
+
 // Blocked endpoints snap to the nearest point in an allowed hull.
 // The last point must be within MaxShortfall world units of the resolved target.
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull, int FallbackHull,

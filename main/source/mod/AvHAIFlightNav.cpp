@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -495,10 +496,10 @@ struct FlightBounds
 {
 	FlightPoint Mins, Maxs;
 
-	bool Overlaps(const FlightBounds& other) const
+	bool Overlaps(const FlightBounds& other, double Epsilon = 0) const
 	{
 		for (int i = 0; i < 3; ++i)
-			if (Maxs[i] < other.Mins[i] || Mins[i] > other.Maxs[i])
+			if (Maxs[i] + Epsilon < other.Mins[i] || Mins[i] > other.Maxs[i] + Epsilon)
 				return false;
 		return true;
 	}
@@ -698,6 +699,36 @@ struct FlightGraph
 		Cells[b].Exits.push_back(2 * portal + 1);
 	}
 
+	void AddOpeningPortal(int A, int B, FlightPolygon Opening, FlightPoint Normal)
+	{
+		if (Opening.size() < 3)
+			return;
+		const auto Area = GetPolygonAreaNormal(Opening);
+		if (Dot(Area, Area) <= PortalAreaEpsilon * PortalAreaEpsilon)
+			return;
+		FlightPoint Center{};
+		for (auto Point : Opening)
+			Center = AddScaled(Center, Point, 1.0 / Opening.size());
+		AddPortal(A, B, Center, std::move(Opening), Normal);
+	}
+
+	void AddHullPortal(int A, int B, const ConvexVolume& Overlap)
+	{
+		if (MeasureVolume(Overlap) <= GeometryEpsilon)
+			return;
+		FlightPoint Sum{};
+		std::size_t Count = 0;
+		for (const auto& Face : Overlap)
+			for (auto Point : Face)
+			{
+				Sum = AddScaled(Sum, Point);
+				++Count;
+			}
+		const auto Center = ToFlightPoint(ToVector(AddScaled({}, Sum, 1.0 / Count)));
+		if (Cells[A].Contains(Center) && Cells[B].Contains(Center))
+			AddPortal(A, B, Center);
+	}
+
 	bool FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall,
 	              std::vector<FlightPathNode>& OutPoints) const;
 	bool IsPointReachable(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull,
@@ -777,18 +808,36 @@ struct FlightModel
 	int Root;
 	FlightPoint Origin;
 	FlightBounds Bounds;
+	std::array<FlightPoint, 3> Axes;
+
+	FlightPlane ToWorld(FlightPlane Plane) const
+	{
+		FlightPoint Normal{};
+		for (int Axis = 0; Axis < 3; ++Axis)
+			Normal = AddScaled(Normal, Axes[Axis], Plane.Normal[Axis]);
+		return {Normal, Plane.DistanceFromOrigin + Dot(Normal, Origin)};
+	}
 };
 
-FlightModel MakeFlightModel(const dmodel_t& model, const Vector& position, int Hull)
+const std::array<FlightPoint, 3> IdentityAxes{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+FlightModel MakeFlightModel(const dmodel_t& model, const Vector& position, int Hull,
+                            const std::array<FlightPoint, 3>& Axes = IdentityAxes)
 {
-	FlightModel result{model.headnode[Hull], ToFlightPoint(position), {}};
+	FlightModel result{model.headnode[Hull], ToFlightPoint(position), {}, Axes};
 	const auto& Mins = model.mins;
 	const auto& Maxs = model.maxs;
 	// Allow for the expanded hull and the padding around BSP model bounds.
 	for (int i = 0; i < 3; ++i)
 	{
-		result.Bounds.Mins[i] = Mins[i] + result.Origin[i] - 64;
-		result.Bounds.Maxs[i] = Maxs[i] + result.Origin[i] + 64;
+		result.Bounds.Mins[i] = result.Bounds.Maxs[i] = result.Origin[i];
+		for (int Axis = 0; Axis < 3; ++Axis)
+		{
+			const double Lower = (Mins[Axis] - 64.0) * Axes[Axis][i];
+			const double Upper = (Maxs[Axis] + 64.0) * Axes[Axis][i];
+			result.Bounds.Mins[i] += std::min(Lower, Upper);
+			result.Bounds.Maxs[i] += std::max(Lower, Upper);
+		}
 	}
 	return result;
 }
@@ -818,6 +867,8 @@ struct FlightTree
 	std::vector<Branch> Branches;
 	std::size_t visits = 0;
 	bool bValid = true;
+	bool bProbeSolid = false;
+	bool bHitSolid = false;
 
 	FlightTree(const FlightClipTree& Tree, const std::vector<FlightModel>& Models, FlightGraph& Graph, int Hull)
 	    : Tree(Tree), Models(Models), Graph(Graph), Hull(Hull)
@@ -826,6 +877,8 @@ struct FlightTree
 
 	int Partition(std::size_t modelIndex, int index, const ConvexVolume& Volume, int depth)
 	{
+		if (bHitSolid)
+			return -1;
 		if (!bValid || depth >= 512 || ++visits > 8000000)
 		{
 			bValid = false;
@@ -836,13 +889,19 @@ struct FlightTree
 		if (index < 0)
 		{
 			if (modelIndex == 0 ? !IsTraversableContents(index) : index == CONTENTS_SOLID)
+			{
+				if (bProbeSolid && modelIndex != 0)
+					bHitSolid = MeasureVolume(Volume) > GeometryEpsilon;
 				return -1;
+			}
 			const auto Bounds = GetVolumeBounds(Volume);
 			while (++modelIndex < Models.size())
 			{
 				if (Bounds.Overlaps(Models[modelIndex].Bounds))
 					return Partition(modelIndex, Models[modelIndex].Root, Volume, depth + 1);
 			}
+			if (bProbeSolid)
+				return -1;
 			const auto leaf = int(Branches.size());
 			Branch branch;
 			branch.Cell = int(Graph.Cells.size());
@@ -857,8 +916,7 @@ struct FlightTree
 			return -1;
 		}
 		const auto& node = Tree.Nodes[index];
-		auto plane = Tree.Planes[node.planenum];
-		plane.DistanceFromOrigin += Dot(plane.Normal, Models[modelIndex].Origin);
+		const auto plane = Models[modelIndex].ToWorld(Tree.Planes[node.planenum]);
 		const auto sides = ClassifyVolume(Volume, plane);
 		const bool front = sides[0], back = sides[1];
 		if (!(front && back))
@@ -914,13 +972,7 @@ struct FlightTree
 			}
 			return;
 		}
-		const auto area = GetPolygonAreaNormal(Opening);
-		if (Dot(area, area) <= PortalAreaEpsilon * PortalAreaEpsilon)
-			return;
-		FlightPoint Center{};
-		for (auto point : Opening)
-			Center = AddScaled(Center, point, 1.0 / Opening.size());
-		Graph.AddPortal(Branches[sides[0]].Cell, Branches[sides[1]].Cell, Center, Opening, Normal);
+		Graph.AddOpeningPortal(Branches[sides[0]].Cell, Branches[sides[1]].Cell, Opening, Normal);
 	}
 
 	void ConnectHulls(int sourceCell, int branchIndex, const ConvexVolume& Volume)
@@ -935,20 +987,7 @@ struct FlightTree
 		const auto& branch = Branches[branchIndex];
 		if (branch.Cell >= 0)
 		{
-			if (MeasureVolume(Volume) <= GeometryEpsilon)
-				return;
-			FlightPoint Center{};
-			std::size_t count = 0;
-			for (const auto& face : Volume)
-				for (auto point : face)
-				{
-					Center = AddScaled(Center, point);
-					++count;
-				}
-			const auto position = ToVector(AddScaled({}, Center, 1.0 / count));
-			const auto rounded = ToFlightPoint(position);
-			if (Graph.Cells[sourceCell].Contains(rounded) && Graph.Cells[branch.Cell].Contains(rounded))
-				Graph.AddPortal(sourceCell, branch.Cell, rounded);
+			Graph.AddHullPortal(sourceCell, branch.Cell, Volume);
 			return;
 		}
 		const auto sides = ClassifyVolume(Volume, branch.plane);
@@ -973,12 +1012,17 @@ struct FlightTree
 		{
 			return false;
 		}
-		for (const auto& branch : Branches)
-			if (branch.Cell < 0)
-				ConnectPortals(branch.Separator, branch.Children, branch.plane.Normal);
+		ConnectInternalPortals();
 		for (int Cell = 0; Cell < previousCells; ++Cell)
 			ConnectHulls(Cell, Root, Graph.Cells[Cell].Faces);
 		return bValid;
+	}
+
+	void ConnectInternalPortals()
+	{
+		for (const auto& branch : Branches)
+			if (branch.Cell < 0)
+				ConnectPortals(branch.Separator, branch.Children, branch.plane.Normal);
 	}
 };
 
@@ -1404,24 +1448,260 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	return true;
 }
 
-std::unique_ptr<FlightGraph> ActiveFlightGraph;
+bool IsFinitePoint(const FlightPoint& Point)
+{
+	return std::all_of(Point.begin(), Point.end(), [](double Value) { return std::isfinite(Value); });
+}
+
+bool HasValidBounds(const dmodel_t& Model)
+{
+	for (int Axis = 0; Axis < 3; ++Axis)
+	{
+		if (!std::isfinite(Model.mins[Axis]) || !std::isfinite(Model.maxs[Axis]) || Model.mins[Axis] > Model.maxs[Axis])
+			return false;
+	}
+	return true;
+}
+
+struct FlightBlocker
+{
+	int SerialNumber;
+	std::array<FlightModel, MAX_MAP_HULLS> Hulls;
+	std::vector<int> AffectedCells;
+
+	bool Affects(int Cell) const
+	{
+		return std::binary_search(AffectedCells.begin(), AffectedCells.end(), Cell);
+	}
+};
+
+struct FlightNavigation
+{
+	FlightClipTree Tree;
+	std::vector<dmodel_t> Models;
+	FlightGraph Base;
+	FlightGraph Graph;
+	std::map<const edict_t*, FlightBlocker> Blockers;
+	// Each original cell owns a contiguous range in the active graph, possibly empty.
+	std::vector<std::pair<int, int>> CellRanges;
+
+	bool ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker);
+	bool Rebuild(const edict_t* Entity, const FlightBlocker* Replacement);
+};
+
+bool FlightNavigation::ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker)
+{
+	if (Entity.free || !Entity.v.model || !gpGlobals || !gpGlobals->pStringBase)
+		return false;
+
+	const char* Name = STRING(Entity.v.model);
+	if (Name[0] != '*' || Name[1] < '0' || Name[1] > '9')
+		return false;
+	std::size_t ModelIndex = 0;
+	std::istringstream Number(Name + 1);
+	if (!(Number >> ModelIndex) || Number.peek() != EOF || ModelIndex == 0 || ModelIndex >= Models.size() ||
+		!HasValidBounds(Models[ModelIndex]))
+		return false;
+
+	const auto& Origin = Entity.v.origin;
+	const auto& Angles = Entity.v.angles;
+	if (!IsFinitePoint(ToFlightPoint(Origin)) || !IsFinitePoint(ToFlightPoint(Angles)))
+		return false;
+
+	auto Axes = IdentityAxes;
+	if (Angles.x || Angles.y || Angles.z)
+	{
+		if (!g_engfuncs.pfnAngleVectors)
+			return false;
+		Vector Forward, Right, Up;
+		UTIL_MakeVectorsPrivate(Angles, Forward, Right, Up);
+		Axes = {ToFlightPoint(Forward), ToFlightPoint(-Right), ToFlightPoint(Up)};
+	}
+	Blocker.SerialNumber = Entity.serialnumber;
+	for (int Hull = 1; Hull < MAX_MAP_HULLS; ++Hull)
+		Blocker.Hulls[Hull] = MakeFlightModel(Models[ModelIndex], Origin, Hull, Axes);
+
+	// Keep the uncut geometry for later removal. Maps without blockers need only the active graph.
+	if (CellRanges.empty())
+	{
+		Base.Cells = Graph.Cells;
+		Base.Portals = Graph.Portals;
+		CellRanges.reserve(Base.Cells.size());
+		for (int Cell = 0; Cell < int(Base.Cells.size()); ++Cell)
+			CellRanges.emplace_back(Cell, Cell + 1);
+	}
+
+	// A bounds overlap is only a candidate. Test the actual clip hull before rebuilding a cell.
+	FlightGraph Unused;
+	const FlightModel Empty{CONTENTS_EMPTY, {}, {}, IdentityAxes};
+	std::vector<FlightModel> BrushModels{Empty, Empty};
+	for (int Hull = 1; Hull < MAX_MAP_HULLS; ++Hull)
+	{
+		BrushModels[1] = Blocker.Hulls[Hull];
+		FlightTree Probe(Tree, BrushModels, Unused, Hull);
+		Probe.bProbeSolid = true;
+		for (int Cell = 0; Cell < int(Base.Cells.size()); ++Cell)
+		{
+			const auto& BaseCell = Base.Cells[Cell];
+			if (BaseCell.Hull != Hull || !BaseCell.Bounds.Overlaps(BrushModels[1].Bounds))
+				continue;
+			Probe.bHitSolid = false;
+			Probe.Partition(1, BrushModels[1].Root, BaseCell.Faces, 0);
+			if (!Probe.bValid)
+				return false;
+			if (Probe.bHitSolid)
+				Blocker.AffectedCells.push_back(Cell);
+		}
+	}
+	return true;
+}
+
+void RelinkFlightPortal(FlightGraph& Graph, const FlightPortal& Portal, int A, int B)
+{
+	const auto& First = Graph.Cells[A];
+	const auto& Second = Graph.Cells[B];
+	if (!First.Bounds.Overlaps(Second.Bounds, GeometryEpsilon))
+		return;
+
+	if (First.Hull == Second.Hull)
+	{
+		auto Opening = Portal.Opening;
+		for (const auto& Plane : First.Planes)
+			Opening = ClipPolygon(Opening, Plane, GeometryEpsilon);
+		for (const auto& Plane : Second.Planes)
+			Opening = ClipPolygon(Opening, Plane, GeometryEpsilon);
+		Graph.AddOpeningPortal(A, B, std::move(Opening), Portal.Normal);
+	}
+	else
+	{
+		auto Overlap = First.Faces;
+		for (const auto& Plane : Second.Planes)
+		{
+			const auto Sides = ClassifyVolume(Overlap, Plane);
+			if (!Sides[0])
+				return;
+			if (Sides[1])
+				Overlap = ClipVolume(Overlap, Plane);
+		}
+		Graph.AddHullPortal(A, B, Overlap);
+	}
+}
+
+bool FlightNavigation::Rebuild(const edict_t* Entity, const FlightBlocker* Replacement)
+{
+	const auto Previous = Blockers.find(Entity);
+	const std::vector<int> Empty;
+	const auto& OldCells = Previous == Blockers.end() ? Empty : Previous->second.AffectedCells;
+	const auto& NewCells = Replacement ? Replacement->AffectedCells : Empty;
+	std::vector<int> Affected;
+	std::set_union(OldCells.begin(), OldCells.end(), NewCells.begin(), NewCells.end(), std::back_inserter(Affected));
+	if (Affected.empty())
+		return true;
+
+	FlightGraph Updated;
+	std::vector<std::pair<int, int>> Ranges(CellRanges.size());
+	std::vector<bool> Dirty(CellRanges.size());
+	const FlightModel EmptyWorld{CONTENTS_EMPTY, {}, {}, IdentityAxes};
+	std::vector<FlightModel> BrushModels;
+	for (const int Cell : Affected)
+	{
+		Dirty[Cell] = true;
+		const auto& Original = Base.Cells[Cell];
+		BrushModels.assign(1, EmptyWorld);
+		for (const auto& Entry : Blockers)
+			if (Entry.first != Entity && Entry.second.Affects(Cell))
+				BrushModels.push_back(Entry.second.Hulls[Original.Hull]);
+		if (Replacement && Replacement->Affects(Cell))
+			BrushModels.push_back(Replacement->Hulls[Original.Hull]);
+
+		const int First = int(Updated.Cells.size());
+		FlightTree Local(Tree, BrushModels, Updated, Original.Hull);
+		Local.Partition(0, CONTENTS_EMPTY, Original.Faces, 0);
+		Local.ConnectInternalPortals();
+		if (!Local.bValid)
+			return false;
+		Ranges[Cell] = {First, int(Updated.Cells.size())};
+	}
+
+	// All clipping succeeded. Reuse untouched cells and portals, remapping their dense IDs.
+	std::vector<int> Remap(Graph.Cells.size(), -1);
+	for (int Cell = 0; Cell < int(CellRanges.size()); ++Cell)
+	{
+		if (Dirty[Cell])
+			continue;
+		const int First = int(Updated.Cells.size());
+		for (int Id = CellRanges[Cell].first; Id < CellRanges[Cell].second; ++Id)
+		{
+			Remap[Id] = int(Updated.Cells.size());
+			Graph.Cells[Id].Exits.clear();
+			Updated.Cells.push_back(std::move(Graph.Cells[Id]));
+		}
+		Ranges[Cell] = {First, int(Updated.Cells.size())};
+	}
+	for (auto& Portal : Graph.Portals)
+	{
+		const int A = Remap[Portal.Cells[0]], B = Remap[Portal.Cells[1]];
+		if (A >= 0 && B >= 0)
+			Updated.AddPortal(A, B, Portal.Center, std::move(Portal.Opening), Portal.Normal);
+	}
+
+	// A new connection can only cross an opening or hull overlap in the original graph.
+	for (const int Cell : Affected)
+	{
+		for (const int Exit : Base.Cells[Cell].Exits)
+		{
+			const auto& Portal = Base.Portals[Exit / 2];
+			const int A = Portal.Cells[0], B = Portal.Cells[1];
+			if (Exit % 2 && Dirty[A])
+				continue;
+			for (int From = Ranges[A].first; From < Ranges[A].second; ++From)
+				for (int To = Ranges[B].first; To < Ranges[B].second; ++To)
+					RelinkFlightPortal(Updated, Portal, From, To);
+		}
+	}
+	Updated.BuildReachability();
+	Graph = std::move(Updated);
+	CellRanges = std::move(Ranges);
+	return true;
+}
+
+std::unique_ptr<FlightNavigation> ActiveFlightNav;
 
 bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int PreferredHull, int FallbackHull,
                         float MaxShortfall)
 {
 	const auto IsValidHull = [](int HullIndex) { return HullIndex > 0 && HullIndex < MAX_MAP_HULLS; };
-	const auto IsFinite = [](const FlightPoint& Position)
-	{
-		return std::all_of(Position.begin(), Position.end(), [](double Value) { return std::isfinite(Value); });
-	};
-	return ActiveFlightGraph && IsValidHull(PreferredHull) && IsValidHull(FallbackHull) &&
-		IsFinite(Start) && IsFinite(End) && std::isfinite(MaxShortfall) && MaxShortfall >= 0;
+	return ActiveFlightNav && IsValidHull(PreferredHull) && IsValidHull(FallbackHull) &&
+		IsFinitePoint(Start) && IsFinitePoint(End) && std::isfinite(MaxShortfall) && MaxShortfall >= 0;
 }
 } // namespace
 
 void AIFLIGHT_UnloadNavMesh()
 {
-	ActiveFlightGraph.reset();
+	ActiveFlightNav.reset();
+}
+
+bool AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
+{
+	if (!ActiveFlightNav || !Entity)
+		return false;
+	FlightBlocker Blocker{};
+	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker) || !ActiveFlightNav->Rebuild(Entity, &Blocker))
+		return false;
+	ActiveFlightNav->Blockers[Entity] = std::move(Blocker);
+	return true;
+}
+
+bool AIFLIGHT_RemoveBlockingEdict(const edict_t* Entity)
+{
+	if (!ActiveFlightNav || !Entity)
+		return false;
+	const auto Blocker = ActiveFlightNav->Blockers.find(Entity);
+	if (Blocker == ActiveFlightNav->Blockers.end() || Blocker->second.SerialNumber != Entity->serialnumber ||
+		!ActiveFlightNav->Rebuild(Entity, nullptr))
+		return false;
+	ActiveFlightNav->Blockers.erase(Blocker);
+	return true;
 }
 
 bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraDynamicBrush)
@@ -1454,36 +1734,32 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 	}
 
 	std::array<BSPLumpView, BSPLumpCount> Lumps;
-	FlightClipTree Tree;
+	std::unique_ptr<FlightNavigation> NewNav(new FlightNavigation);
 	std::vector<FlightBSPEntity> Entities;
 	if (!GetBSPLumps({BSPBytes.data(), BSPBytes.size()}, Lumps))
 	{
 		return ReportLoadError(MapName, "Invalid GoldSrc BSP30 header or lump offsets.");
 	}
-	if (!ReadClipTree(Lumps[PlaneLump], Lumps[ClipnodeLump], Tree) || !ReadBSPEntities(Lumps[EntityLump], Entities))
+	if (!ReadClipTree(Lumps[PlaneLump], Lumps[ClipnodeLump], NewNav->Tree) || !ReadBSPEntities(Lumps[EntityLump], Entities))
 	{
 		return ReportLoadError(MapName, "Invalid BSP clipnodes, planes, or entities.");
 	}
 
 	const auto ModelData = Lumps[ModelLump];
+	if (ModelData.size % sizeof(dmodel_t) != 0)
+		return ReportLoadError(MapName, "Invalid BSP model lump.");
+	NewNav->Models.resize(ModelData.size / sizeof(dmodel_t));
+	for (std::size_t Index = 0; Index < NewNav->Models.size(); ++Index)
+		ModelData.Read(Index, NewNav->Models[Index]);
+
 	std::vector<std::pair<dmodel_t, Vector>> Brushes;
 	const auto AddBrush = [&](unsigned ModelIndex, const Vector& Origin) {
-		dmodel_t Model;
-		if (!ModelData.Read(ModelIndex, Model))
-		{
+		if (ModelIndex >= NewNav->Models.size() || !HasValidBounds(NewNav->Models[ModelIndex]))
 			return false;
-		}
-		for (int Axis = 0; Axis < 3; ++Axis)
-		{
-			if (!std::isfinite(Model.mins[Axis]) || !std::isfinite(Model.maxs[Axis]) || Model.mins[Axis] > Model.maxs[Axis])
-			{
-				return false;
-			}
-		}
-		Brushes.emplace_back(Model, Origin);
+		Brushes.emplace_back(NewNav->Models[ModelIndex], Origin);
 		return true;
 	};
-	if (ModelData.size % sizeof(dmodel_t) != 0 || !AddBrush(0, Vector(0, 0, 0)))
+	if (!AddBrush(0, Vector(0, 0, 0)))
 	{
 		return ReportLoadError(MapName, "Invalid BSP world model.");
 	}
@@ -1510,7 +1786,6 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 		}
 	}
 
-	std::unique_ptr<FlightGraph> NewGraph(new FlightGraph);
 	for (int HullIndex = 1; HullIndex < MAX_MAP_HULLS; ++HullIndex)
 	{
 		std::vector<FlightModel> Models;
@@ -1519,13 +1794,13 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 		{
 			Models.push_back(MakeFlightModel(Brush.first, Brush.second, HullIndex));
 		}
-		if (!FlightTree(Tree, Models, *NewGraph, HullIndex).Build())
+		if (!FlightTree(NewNav->Tree, Models, NewNav->Graph, HullIndex).Build())
 		{
 			return ReportLoadError(MapName, "Invalid or overly complex flight navigation graph.");
 		}
 	}
-	NewGraph->BuildReachability();
-	ActiveFlightGraph = std::move(NewGraph);
+	NewNav->Graph.BuildReachability();
+	ActiveFlightNav = std::move(NewNav);
 	return true;
 }
 
@@ -1541,7 +1816,7 @@ bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, int
 		return false;
 	}
 
-	return ActiveFlightGraph->FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, OutPoints);
+	return ActiveFlightNav->Graph.FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, OutPoints);
 }
 
 bool AIFLIGHT_IsPointReachable(const Vector& FromLocation, const Vector& ToLocation, int PreferredHull,
@@ -1550,5 +1825,5 @@ bool AIFLIGHT_IsPointReachable(const Vector& FromLocation, const Vector& ToLocat
 	const auto Start = ToFlightPoint(FromLocation);
 	const auto End = ToFlightPoint(ToLocation);
 	return IsFlightQueryValid(Start, End, PreferredHull, FallbackHull, MaxShortfall) &&
-		ActiveFlightGraph->IsPointReachable(Start, End, PreferredHull, FallbackHull, MaxShortfall);
+		ActiveFlightNav->Graph.IsPointReachable(Start, End, PreferredHull, FallbackHull, MaxShortfall);
 }
