@@ -9,6 +9,7 @@
 #ifndef AVH_AI_FLIGHT_NAV_H
 #define AVH_AI_FLIGHT_NAV_H
 
+#include <cstdint>
 #include <vector>
 #include <dlls/extdll.h>
 #include <dlls/util.h>
@@ -20,6 +21,15 @@ struct FlightPathNode
     bool bCrouch = false;
 };
 
+struct FlightBlockerHandle
+{
+    std::uint32_t ObstacleId = 0;
+    std::uint64_t Generation = 0;
+
+    bool IsValid() const;
+    void Invalidate() { *this = {}; }
+};
+
 using AIFlightDynamicBrushFilter = bool (*)(const char* Classname);
 
 // Loads maps/<MapName>.bsp from the active mod. Hull zero is excluded.
@@ -27,11 +37,12 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 void AIFLIGHT_UnloadNavMesh();
 
 // Add or update a BSP brush blocker using its current origin and angles.
-// Use for brushes excluded from the static graph. Returns false if the update fails.
-bool AIFLIGHT_AddBlockingEdict(const edict_t* Entity);
+// Use for brushes excluded from the static graph. Returns an invalid handle on failure.
+// Updating the same live edict preserves its handle.
+FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity);
 
-// Remove a registered blocker before its edict is recycled. Returns false if absent or the update fails.
-bool AIFLIGHT_RemoveBlockingEdict(const edict_t* Entity);
+// Remove a registered blocker by handle, even after the edict is destroyed. Invalidates the handle on success.
+bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove);
 
 // Blocked endpoints snap to the nearest point in an allowed hull.
 // The last point must be within MaxShortfall world units of the resolved target.

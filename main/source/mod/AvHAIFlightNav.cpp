@@ -1500,6 +1500,7 @@ bool HasValidBounds(const dmodel_t& Model)
 
 struct FlightBlocker
 {
+	std::uintptr_t EdictAddress = 0; // Identity for updates to the same edict.
 	int SerialNumber = 0;
 	std::array<FlightModel, MAX_MAP_HULLS> Hulls;
 	std::vector<int> AffectedCells;
@@ -1516,12 +1517,13 @@ struct FlightNavigation
 	std::vector<dmodel_t> Models;
 	FlightGraph Base;
 	FlightGraph Graph;
-	std::map<const edict_t*, FlightBlocker> Blockers;
+	std::map<std::uint32_t, FlightBlocker> Blockers;
+	std::uint32_t NextObstacleId = 1;
 	// Each original cell owns a contiguous range in the active graph, possibly empty.
 	std::vector<std::pair<int, int>> CellRanges;
 
 	bool ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker);
-	bool Rebuild(const edict_t* Entity, const FlightBlocker* Replacement);
+	bool Rebuild(std::uint32_t ObstacleId, const FlightBlocker* Replacement);
 };
 
 bool FlightNavigation::ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker)
@@ -1552,6 +1554,7 @@ bool FlightNavigation::ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker
 		UTIL_MakeVectorsPrivate(Angles, Forward, Right, Up);
 		Axes = {ToFlightPoint(Forward), ToFlightPoint(-Right), ToFlightPoint(Up)};
 	}
+	Blocker.EdictAddress = reinterpret_cast<std::uintptr_t>(&Entity);
 	Blocker.SerialNumber = Entity.serialnumber;
 	for (int Hull = 1; Hull < MAX_MAP_HULLS; ++Hull)
 		Blocker.Hulls[Hull] = MakeFlightModel(Models[ModelIndex], Origin, Hull, Axes);
@@ -1622,9 +1625,9 @@ void RelinkFlightPortal(FlightGraph& Graph, const FlightPortal& Portal, int A, i
 	}
 }
 
-bool FlightNavigation::Rebuild(const edict_t* Entity, const FlightBlocker* Replacement)
+bool FlightNavigation::Rebuild(std::uint32_t ObstacleId, const FlightBlocker* Replacement)
 {
-	const auto Previous = Blockers.find(Entity);
+	const auto Previous = Blockers.find(ObstacleId);
 	const std::vector<int> Empty;
 	const auto& OldCells = Previous == Blockers.end() ? Empty : Previous->second.AffectedCells;
 	const auto& NewCells = Replacement ? Replacement->AffectedCells : Empty;
@@ -1644,7 +1647,7 @@ bool FlightNavigation::Rebuild(const edict_t* Entity, const FlightBlocker* Repla
 		const auto& Original = Base.Cells[Cell];
 		BrushModels.assign(1, EmptyWorld);
 		for (const auto& Entry : Blockers)
-			if (Entry.first != Entity && Entry.second.Affects(Cell))
+			if (Entry.first != ObstacleId && Entry.second.Affects(Cell))
 				BrushModels.push_back(Entry.second.Hulls[Original.Hull]);
 		if (Replacement && Replacement->Affects(Cell))
 			BrushModels.push_back(Replacement->Hulls[Original.Hull]);
@@ -1702,6 +1705,7 @@ bool FlightNavigation::Rebuild(const edict_t* Entity, const FlightBlocker* Repla
 }
 
 std::unique_ptr<FlightNavigation> ActiveFlightNav;
+std::uint64_t CurrentFlightNavGeneration = 0;
 
 bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int PreferredHull, int FallbackHull,
                         float MaxShortfall)
@@ -1713,41 +1717,48 @@ bool IsFlightQueryValid(const FlightPoint& Start, const FlightPoint& End, int Pr
 }
 } // namespace
 
+bool FlightBlockerHandle::IsValid() const
+{
+	return ActiveFlightNav && Generation == CurrentFlightNavGeneration &&
+		ActiveFlightNav->Blockers.find(ObstacleId) != ActiveFlightNav->Blockers.end();
+}
+
 void AIFLIGHT_UnloadNavMesh()
 {
 	ActiveFlightNav.reset();
+	++CurrentFlightNavGeneration;
 }
 
-bool AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
+FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity)
 {
-	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return false; }
+	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return {}; }
 
 	FlightBlocker Blocker{};
+	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker)) { return {}; }
 
-	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker) || !ActiveFlightNav->Rebuild(Entity, &Blocker))
-	{
-		return false;
-	}
+	auto& Blockers = ActiveFlightNav->Blockers;
+	const auto Existing = std::find_if(Blockers.begin(), Blockers.end(), [&](const auto& Entry) {
+		return Entry.second.EdictAddress == Blocker.EdictAddress && Entry.second.SerialNumber == Blocker.SerialNumber;
+	});
+	const bool bNewObstacle = Existing == Blockers.end();
+	const auto ObstacleId = bNewObstacle ? ActiveFlightNav->NextObstacleId : Existing->first;
+	if (ObstacleId == 0 || !ActiveFlightNav->Rebuild(ObstacleId, &Blocker)) { return {}; }
 
-	ActiveFlightNav->Blockers[Entity] = std::move(Blocker);
-
-	return true;
+	Blockers[ObstacleId] = std::move(Blocker);
+	if (bNewObstacle)
+		++ActiveFlightNav->NextObstacleId;
+	return {ObstacleId, CurrentFlightNavGeneration};
 }
 
-bool AIFLIGHT_RemoveBlockingEdict(const edict_t* Entity)
+bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove)
 {
-	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return false; }
-
-	const auto Blocker = ActiveFlightNav->Blockers.find(Entity);
-
-	if (Blocker == ActiveFlightNav->Blockers.end() || Blocker->second.SerialNumber != Entity->serialnumber ||
-		!ActiveFlightNav->Rebuild(Entity, nullptr))
+	if (!ObstacleToRemove.IsValid() || !ActiveFlightNav->Rebuild(ObstacleToRemove.ObstacleId, nullptr))
 	{
 		return false;
 	}
 
-	ActiveFlightNav->Blockers.erase(Blocker);
-
+	ActiveFlightNav->Blockers.erase(ObstacleToRemove.ObstacleId);
+	ObstacleToRemove.Invalidate();
 	return true;
 }
 
