@@ -340,13 +340,10 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, BotLocation);
 
-	// If we are comfortably on this path node, then ensure we stay snapped to it. This prevents straying in tight sections and clipping on geometry edges
-	if (!vEquals(ClosestPointOnLine, CurrentPathNode->FromLocation, 5.0f) && !vEquals(ClosestPointOnLine, CurrentPathNode->ToLocation, 5.0f))
+
+	if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(2.0f))
 	{
-		if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(5.0f))
-		{
-			OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
-		}
+		OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
 	}
 
 	// This just ensures we never stray off course, as when we're in the air this could result in us getting stuck in ways that are hard to escape
