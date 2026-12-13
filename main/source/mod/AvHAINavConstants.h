@@ -633,7 +633,8 @@ inline void PopulateBaseAgentProfiles()
 			| EAINavMovementFlag::NAV_FLAG_CROUCH
 			| EAINavMovementFlag::NAV_FLAG_PLATFORM
 			| EAINavMovementFlag::NAV_FLAG_TELEPORT
-			| EAINavMovementFlag::NAV_FLAG_LADDER);
+			| EAINavMovementFlag::NAV_FLAG_LADDER
+			| EAINavMovementFlag::NAV_FLAG_SWIM);
 
 	const EAINavMovementFlag MarineMovementFlags =
 		(BasicMovementFlags | EAINavMovementFlag::NAV_FLAG_WELD);

@@ -1566,7 +1566,7 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 			{
 				std::vector<FlightPathNode> Points;
 
-				const bool bFoundPath = AIFLIGHT_FindPath(Bot->GetLocation(), INDEXENT(1)->v.origin, human_hull, head_hull, 16.0f, Points);
+				const bool bFoundPath = AIFLIGHT_FindPath(Bot->GetLocation(), INDEXENT(1)->v.origin, *Bot->GetNavProfile(), 16.0f, Points);
 
 				if (bFoundPath)
 				{

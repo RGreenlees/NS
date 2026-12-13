@@ -2412,9 +2412,11 @@ void AIMAP_ApplyTempObstaclesToObject(DynamicMapObject* Object, EAINavArea Area)
 		}
 	}
 
-	if (Area == EAINavArea::NAV_AREA_NULL)
+	if (Area == EAINavArea::NAV_AREA_NULL || Area == EAINavArea::NAV_AREA_WELDABLE)
 	{
-		FlightBlockerHandle NewFlightBlocker = AIFLIGHT_AddBlockingEdict(Object->Edict);
+		const auto Flags = Area == EAINavArea::NAV_AREA_WELDABLE ?
+			EAINavMovementFlag::NAV_FLAG_WELD : EAINavMovementFlag::NAV_FLAG_DISABLED;
+		FlightBlockerHandle NewFlightBlocker = AIFLIGHT_AddBlockingEdict(Object->Edict, Flags);
 
 		if (NewFlightBlocker.IsValid())
 		{

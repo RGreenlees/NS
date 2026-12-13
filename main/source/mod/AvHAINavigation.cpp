@@ -303,7 +303,7 @@ bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const
 
 	std::vector<FlightPathNode> FlightNodes;
 
-	const bool bFoundFlight = AIFLIGHT_FindPath(FromLocation, ToLocation, NavProfile->AgentStandHullIndex, NavProfile->AgentCrouchHullIndex, MaxAcceptableDistance, FlightNodes);
+	const bool bFoundFlight = AIFLIGHT_FindPath(FromLocation, ToLocation, *NavProfile, MaxAcceptableDistance, FlightNodes);
 
 	if (!bFoundFlight) { return false; }
 
@@ -2018,7 +2018,7 @@ bool AvHAIPath::GenerateFlightPath()
 		{
 			std::vector<FlightPathNode> FlightNodes;
 
-			const bool bSucceeded = AIFLIGHT_FindPath(GetStartPoint(), GetFinalDestination(), GeneratedWithProfile.AgentStandHullIndex, GeneratedWithProfile.AgentCrouchHullIndex, 16.0f, FlightNodes);
+			const bool bSucceeded = AIFLIGHT_FindPath(GetStartPoint(), GetFinalDestination(), GeneratedWithProfile, 16.0f, FlightNodes);
 
 			if (bSucceeded)
 			{
@@ -2065,7 +2065,7 @@ bool AvHAIPath::GenerateFlightPath()
 
 				std::vector<FlightPathNode> FlightNodes;
 
-				const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, ThisNode->FromLocation, GeneratedWithProfile.AgentStandHullIndex, GeneratedWithProfile.AgentCrouchHullIndex, 16.0f, FlightNodes);
+				const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, ThisNode->FromLocation, GeneratedWithProfile, 16.0f, FlightNodes);
 
 				if (bSucceeded)
 				{
@@ -2105,7 +2105,7 @@ bool AvHAIPath::GenerateFlightPath()
 
 		std::vector<FlightPathNode> FlightNodes;
 
-		const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, EndNode->FromLocation, GeneratedWithProfile.AgentStandHullIndex, GeneratedWithProfile.AgentCrouchHullIndex, 16.0f, FlightNodes);
+		const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, EndNode->FromLocation, GeneratedWithProfile, 16.0f, FlightNodes);
 
 		if (bSucceeded)
 		{
