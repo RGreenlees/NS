@@ -525,7 +525,21 @@ bool AIMAP_PopulateDynamicBreakableObject(edict_t* BreakableObject)
 	NewObject.ObjectName = STRING(NewObject.Edict->v.targetname);
 	NewObject.Triggers.clear();
 	NewObject.Delay = BreakableRef->m_flDelay;
-	NewObject.Type = EAIDynamicMapObjectType::TRIGGER_BREAK;
+
+	const bool bIsTriggerOnly = (BreakableObject->v.spawnflags & SF_BREAK_TRIGGER_ONLY);
+
+	// If we can only be broken via a trigger, then we will behave like a door rather than a breakable
+	NewObject.Type = (bIsTriggerOnly)
+		? EAIDynamicMapObjectType::MAPOBJECT_DOOR
+		: EAIDynamicMapObjectType::TRIGGER_BREAK;
+
+	if (bIsTriggerOnly)
+	{
+		DynamicMapObjectStop NewStop;
+		NewStop.StopLocation = UTIL_GetCentreOfEntity(BreakableObject);
+
+		NewObject.StopPoints.push_back(NewStop);
+	}
 
 	NewObject.State = EAIDynamicMapObjectState::OBJECTSTATE_START;
 
@@ -1406,6 +1420,8 @@ void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object)
 
 	NavAgentProfile TestProfile = *DefaultBase;
 
+	EAINavMovementFlag FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE;
+
 	for (auto it = Object->StopPoints[CurrStopIndex].AffectedConnections.begin(); it != Object->StopPoints[CurrStopIndex].AffectedConnections.end();)
 	{
 		OffMeshConnectionHandle& ThisConnectionHandle = (*it);
@@ -1425,13 +1441,29 @@ void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object)
 		if (!ThisTrigger || !ThisTrigger->IsValid())
 		{
 			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
+			FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
 		}
 		else if (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
 		{
 			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_WELD);
+
+			if (FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_DISABLED)
+			{
+				FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_WELD;
+			}
 		}
 
 		++it;
+	}
+
+	if (FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_NONE)
+	{
+		FlightBlockerHandle NewBlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, FlightBlockingFlag);
+
+		if (NewBlockingHandle.IsValid())
+		{
+			Object->FlightObstacles.push_back(NewBlockingHandle);
+		}
 	}
 }
 

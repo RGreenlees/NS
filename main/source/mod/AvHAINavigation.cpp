@@ -2038,11 +2038,11 @@ bool AvHAIPath::GenerateFlightPath()
 				}
 
 				PathNodes = std::move(FlightMergedPath);
-
-				bTriedGeneratingFlightPath = true;
-
-				return true;
 			}
+
+			bTriedGeneratingFlightPath = true;
+
+			return bSucceeded;
 		}
 	}
 
