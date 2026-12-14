@@ -106,6 +106,7 @@ void vNormalizeAngles(Vector& ViewAngles);
 void vClampViewAngles(Vector& ViewAngles);
 
 bool fNearlyEqual(const float f1, const float f2);
+bool fNearlyEqual(const float f1, const float f2, const float epsilon);
 
 inline float fLerp(float a, float b, float t)
 {

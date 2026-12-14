@@ -52,6 +52,11 @@ bool AvHAIPlayer::IsActiveInGame() const
 	return IsPlayerActiveInGame(Edict);
 }
 
+bool AvHAIPlayer::IsAtLocation(const Vector& CheckLocation) const
+{
+	return vPointOverlaps3D(CheckLocation, Edict->v.absmin, Edict->v.absmax);
+}
+
 bool AvHAIPlayer::CanCrouch() const
 {
 	if (!IsValid()) { return false; }

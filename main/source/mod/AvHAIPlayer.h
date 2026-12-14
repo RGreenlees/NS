@@ -143,6 +143,8 @@ struct AvHAIPlayer
 
 	inline bool IsInWater() const { return (Edict->v.flags & FL_INWATER); }
 
+	bool IsAtLocation(const Vector& CheckLocation) const;
+
 	// Returns false if the bot is a skulk, lerk or gorge which have no ability to crouch
 	bool CanCrouch() const;
 

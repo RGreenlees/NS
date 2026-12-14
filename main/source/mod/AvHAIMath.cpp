@@ -451,6 +451,11 @@ bool fNearlyEqual(const float f1, const float f2)
 	return fabsf(f1 - f2) < 0.001f;
 }
 
+bool fNearlyEqual(const float f1, const float f2, const float epsilon)
+{
+	return fabsf(f1 - f2) < epsilon;
+}
+
 // Returns the dot product of two vectors (1.0f if both vectors pointing exactly the same direction, -1.0f if opposites, 0.0f if perpendicular)
 //float vDotProduct(const Vector v1, const Vector v2)
 //{

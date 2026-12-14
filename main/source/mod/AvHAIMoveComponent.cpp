@@ -338,14 +338,6 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	const Vector FlyDirection = vGetNormalized(CurrentPathNode->ToLocation - BotLocation);
 
-	const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, BotLocation);
-
-
-	if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(2.0f))
-	{
-		OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
-	}
-
 	// This just ensures we never stray off course, as when we're in the air this could result in us getting stuck in ways that are hard to escape
 	const float CurrentSpeed = OwningAIPlayer->GetVelocity().Length();
 	NextFrameMovementInput.VelocityOverride = FlyDirection * CurrentSpeed;
@@ -806,9 +798,11 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 			break;
 		case EAINavMovementFlag::NAV_FLAG_FLY:
 			bMadeMove = NewFlightMove(Path);
+			CheckFlightStuckAndReact(Path);
 			break;
 		case EAINavMovementFlag::NAV_FLAG_SWIM:
 			bMadeMove = NewSwimMove(Path);
+			CheckFlightStuckAndReact(Path);
 			break;
 		default:
 			bMadeMove = NewGroundMove(Path);
@@ -831,6 +825,63 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 	return bMadeMove;
 }
 
+void AvHAIMoveComponent::CheckFlightStuckAndReact(AvHAIPath* Path)
+{
+	if (!OwningAIPlayer || !Path || !Path->IsValidPath()) { return; }
+
+	AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode_Mutable();
+
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return; }
+
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
+
+	const float Progress = vDist3DSq(BotLocation, CurrentPathNode->ToLocation) / vDist3DSq(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation);
+	const float NewProgressPct = 1.0f - clampf(Progress, 0.0f, 1.0f);
+
+	edict_t* Edict = OwningAIPlayer->Edict;
+
+	if (NewProgressPct > CurrentPathNode->MovementProgress && !fNearlyEqual(NewProgressPct, CurrentPathNode->MovementProgress))
+	{
+		CurrentPathNode->MovementProgress = NewProgressPct;
+		CurrentPathNode->TimeSinceProgressMade = 0.0f;
+	}
+	else
+	{
+		CurrentPathNode->TimeSinceProgressMade += gpGlobals->frametime;
+	}
+
+	// We are hopelessly stuck
+	if (CurrentPathNode->TimeSinceProgressMade > 10.0f)
+	{
+		OwningAIPlayer->Suicide();
+		return;
+	}
+
+	if (CurrentPathNode->TimeSinceProgressMade > 2.0f)
+	{
+		const float TeleportProgress = fminf(Progress + 0.1f, 1.0f);
+
+		const Vector vForward = CurrentPathNode->ToLocation - CurrentPathNode->FromLocation;
+		OwningAIPlayer->Edict->v.origin = CurrentPathNode->FromLocation + (vForward * TeleportProgress);
+
+		CurrentPathNode->TimeSinceProgressMade = 0.0f;
+
+		return;
+	}
+
+	if (CurrentPathNode->TimeSinceProgressMade > 0.5f)
+	{
+		const Vector ClosestPointOnLine = vClosestPointOnLine(CurrentPathNode->FromLocation, CurrentPathNode->ToLocation, BotLocation);
+
+		if (vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(2.0f))
+		{
+			OwningAIPlayer->Edict->v.origin = ClosestPointOnLine;
+
+			CurrentPathNode->TimeSinceProgressMade = 0.0f;
+		}
+	}
+}
+
 void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 {
 	if (!OwningAIPlayer || !Path || !Path->IsValidPath()) { return; }
@@ -849,7 +900,7 @@ void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 
 	edict_t* Edict = OwningAIPlayer->Edict;
 
-	if (NewProgressPct > CurrentPathNode->MovementProgress)
+	if (NewProgressPct > CurrentPathNode->MovementProgress && !fNearlyEqual(NewProgressPct, CurrentPathNode->MovementProgress))
 	{
 		CurrentPathNode->MovementProgress = NewProgressPct;
 		CurrentPathNode->TimeSinceProgressMade = 0.0f;
@@ -2242,6 +2293,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		}
 		else
 		{
+			const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+
+			// TODO: Add a looking around behaviour so they don't just freeze
+			if (bIsWaitingToBoard) { return true; }
+
 			AvHAIMoveTask NewDestinationTask;
 
 			const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
@@ -2299,6 +2355,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 
 				if (bInTheWay)
 				{
+					const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+
+					// TODO: Add a looking around behaviour so they don't just freeze
+					if (bIsWaitingToBoard) { return true; }
+
 					AvHAIMoveTask NewDestinationTask;
 
 					const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
@@ -2344,6 +2405,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	}
 	else
 	{
+		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+
+		// TODO: Add a looking around behaviour so they don't just freeze
+		if (bIsWaitingToBoard) { return true; }
+
 		AvHAIMoveTask NewDestinationTask;
 
 		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
@@ -2378,6 +2444,11 @@ bool AvHAIMoveComponent::NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Pl
 
 	if (vEquals2D(ClosestPointOnLine, CurrentPathNode->FromLocation) && vDist2DSq(BotLocation, CurrentPathNode->FromLocation) > sqrf(32.0f))
 	{
+		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+
+		// TODO: Add a looking around behaviour so they don't just freeze
+		if (bIsWaitingToBoard) { return true; }
+
 		AvHAIMoveTask NewDestinationTask;
 
 		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
@@ -3643,6 +3714,11 @@ void AvHAIMoveComponent::HandleLadderPlayerAvoidance(const AvHAIPathNode* Curren
 				return;
 			}
 		}
+
+		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+
+		// TODO: Add a looking around behaviour so they don't just freeze
+		if (bIsWaitingToBoard) { return; }
 
 		AvHAIMoveTask NewMoveTask;
 		const bool bAddedMoveTask = AINAV_AddMoveMovementTask(ActiveNavProfile, OwningAIPlayer->GetBottomOfHitbox(), CurrentPathNode->FromLocation, nullptr, NewMoveTask, CurrentPathNode);

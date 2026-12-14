@@ -117,6 +117,7 @@ struct AvHAIMoveComponent
 	void CheckJumpMoveStuckAndReact(AvHAIPath* Path);
 	void CheckLadderMoveStuckAndReact(AvHAIPath* Path);
 	void CheckWallClimbMoveStuckAndReact(AvHAIPath* Path);
+	void CheckFlightStuckAndReact(AvHAIPath* Path);
 
 	bool NewGroundMove(AvHAIPath* Path);
 	bool NewFallMove(AvHAIPath* Path);

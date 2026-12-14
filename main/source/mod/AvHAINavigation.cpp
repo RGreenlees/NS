@@ -2007,14 +2007,14 @@ bool AvHAIPath::GenerateFlightPath()
 	const bool bCanFly = GeneratedWithProfile.bFlyingProfile;
 
 	const EAINavMovementFlag TeleportFlags = (EAINavMovementFlag::NAV_FLAG_TELEPORT | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1 | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2);
-	const EAINavMovementFlag OtherNonFlyFlags = (EAINavMovementFlag::NAV_FLAG_PLATFORM | EAINavMovementFlag::NAV_FLAG_WELD | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1 | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2);
+	const EAINavMovementFlag OtherNonFlyFlags = (EAINavMovementFlag::NAV_FLAG_WELD | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1 | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2);
 
 	AvHAIPathList FlightMergedPath;
 
 	// Quick early exit: if the whole path requires no special movements that are incompatible with flying (e.g. operating a lift) then just generate a full flight path for the whole thing.
 	if (bCanFly)
 	{
-		if (!EnumHasAnyFlags(RequiredMoveFlags, TeleportFlags | OtherNonFlyFlags))
+		if (!EnumHasAnyFlags(RequiredMoveFlags, TeleportFlags | OtherNonFlyFlags | EAINavMovementFlag::NAV_FLAG_PLATFORM))
 		{
 			std::vector<FlightPathNode> FlightNodes;
 
@@ -2055,6 +2055,37 @@ bool AvHAIPath::GenerateFlightPath()
 		if (bCanIncludeNodeInFlight)
 		{
 			bCanIncludeNodeInFlight = !ThisNode->HasMovementFlag(TeleportFlags | OtherNonFlyFlags);
+		}
+
+		// Now we check to see if a platform is in our way
+		if (bCanIncludeNodeInFlight)
+		{
+			if (ThisNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
+			{
+				std::vector<FlightPathNode> FlightNodes;
+
+				const bool bSucceeded = AIFLIGHT_FindPath(ThisNode->FromLocation, ThisNode->ToLocation, GeneratedWithProfile, 16.0f, FlightNodes);
+
+				if (bSucceeded)
+				{
+					for (const FlightPathNode& FlightNode : FlightNodes)
+					{
+						AvHAIPathNode TestPathNode;
+						TestPathNode.FromLocation = FlightNode.FromLocation;
+						TestPathNode.ToLocation = FlightNode.ToLocation;
+						TestPathNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
+						TestPathNode.MovementArea = EAINavArea::NAV_AREA_WALK;
+
+						const DynamicMapObjectHandle BlockingObjectHandle = AIMAP_FindObjectBlockingPathPoint(&TestPathNode, DynamicMapObjectHandle());
+
+						if (BlockingObjectHandle.IsValid())
+						{
+							bCanIncludeNodeInFlight = false;
+							break;
+						}
+					}
+				}
+			}
 		}
 
 		if (!bCanIncludeNodeInFlight)

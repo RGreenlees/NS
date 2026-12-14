@@ -2067,6 +2067,27 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 		return NullHandle;
 	}
 
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM))
+	{
+		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
+		{
+			const DynamicMapObjectHandle ThisObjectHandle = *it;
+
+			const DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef();
+
+			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
+
+			if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
+
+			if (vBoxIntersectsAABB(FromLoc, ToLoc, Vector(8.0f, 8.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			{
+				return ThisObjectHandle;
+			}
+		}
+
+		return NullHandle;
+	}
+
 	Vector TargetLoc = FromLoc + (ToLoc - FromLoc) * 0.5f;
 	TargetLoc.z = fmaxf(FromLoc.z, ToLoc.z);
 
