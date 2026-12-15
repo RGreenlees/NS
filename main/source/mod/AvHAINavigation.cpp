@@ -330,6 +330,60 @@ bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const
 	return true;
 }
 
+int32 AINAV_FindCoarsePathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, dtPolyRef* PolyPath, int32 MaxPathSize)
+{
+	if (!PolyPath || !NavProfile || !NavProfile->IsValid()) { return false; }
+
+	if (vEquals(FromLocation, ToLocation)) { return false; }
+
+	NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(NavProfile->MeshIndex);
+
+	if (!FoundMesh) { return false; }
+
+	const dtQueryFilter* m_navFilter = &NavProfile->Filters;
+
+	Vector FromFloorLocation = AINAV_AdjustPointForPathfinding(NavProfile, FromLocation);
+	Vector ToFloorLocation = AINAV_AdjustPointForPathfinding(NavProfile, ToLocation);
+
+	float dtStartPos[3];
+	UTIL_VecGoldSrcToDetour(FromFloorLocation, dtStartPos);
+
+	float dtEndPos[3];
+	UTIL_VecGoldSrcToDetour(ToFloorLocation, dtEndPos);
+
+	dtStatus status = DT_FAILURE;
+	dtPolyRef dtStartPoly = 0;
+	float dtStartNearest[3] = { 0.0f, 0.0f, 0.0f };
+	dtPolyRef dtEndPoly = 0;
+	float dtEndNearest[3] = { 0.0f, 0.0f, 0.0f };
+	int nPathCount = 0;
+
+	// find the start polygon
+	status = FoundMesh->NavQueryRef->findNearestPoly(dtStartPos, dtDefaultProjectionExtents, m_navFilter, &dtStartPoly, dtStartNearest);
+
+	if (dtStatusFailed(status))
+	{
+		return 0; // couldn't find a polygon
+	}
+
+	// find the end polygon
+	status = FoundMesh->NavQueryRef->findNearestPoly(dtEndPos, dtDefaultProjectionExtents, m_navFilter, &dtEndPoly, dtEndNearest);
+
+	if (dtStatusFailed(status))
+	{
+		return 0; // couldn't find a polygon
+	}
+
+	status = FoundMesh->NavQueryRef->findPath(dtStartPoly, dtEndPoly, dtStartNearest, dtEndNearest, m_navFilter, PolyPath, &nPathCount, MaxPathSize);
+
+	if (dtStatusFailed(status) || nPathCount == 0)
+	{
+		return 0; // couldn't find a polygon
+	}
+
+	return nPathCount;
+}
+
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
 {
 	ResultPath->Clear();
@@ -389,17 +443,17 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 		}
 	}
 
-	float dtStartPos[3];
+	float dtStartPos[3] = { 0.0f, 0.0f, 0.0f };
 	UTIL_VecGoldSrcToDetour(FromFloorLocation, dtStartPos);
 
-	float dtEndPos[3];
+	float dtEndPos[3] = { 0.0f, 0.0f, 0.0f };
 	UTIL_VecGoldSrcToDetour(ToFloorLocation, dtEndPos);
 
-	dtStatus status;
-	dtPolyRef dtStartPoly;
-	float dtStartNearest[3];
-	dtPolyRef dtEndPoly;
-	float dtEndNearest[3];
+	dtStatus status = DT_FAILURE;
+	dtPolyRef dtStartPoly = 0;
+	float dtStartNearest[3] = { 0.0f, 0.0f, 0.0f };
+	dtPolyRef dtEndPoly = 0;
+	float dtEndNearest[3] = { 0.0f, 0.0f, 0.0f };
 	dtPolyRef dtPolyPath[MAX_PATH_POLY];
 	dtPolyRef dtStraightPolyPath[MAX_AI_PATH_SIZE];
 	int nPathCount = 0;
@@ -431,7 +485,7 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 
 	if (dtPolyPath[nPathCount - 1] != dtEndPoly)
 	{
-		float epos[3];
+		float epos[3] = { 0.0f, 0.0f, 0.0f };
 		dtVcopy(epos, dtEndNearest);
 
 		FoundMesh->NavQueryRef->closestPointOnPoly(dtPolyPath[nPathCount - 1], dtEndNearest, epos, 0);
@@ -476,11 +530,10 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 		return false; // couldn't find a path
 	}
 
-	unsigned int dtCurrPoly;
-	unsigned int dtCurrFlags;
-	unsigned char dtCurrArea;
+	unsigned int dtCurrPoly = dtStartPoly;
+	unsigned int dtCurrFlags = 0;
+	unsigned char dtCurrArea = 0;
 
-	dtCurrPoly = dtStartPoly;
 	FoundMesh->NavMeshRef->getPolyFlags(dtStraightPolyPath[0], &dtCurrFlags);
 	FoundMesh->NavMeshRef->getPolyArea(dtStraightPolyPath[0], &dtCurrArea);
 
@@ -1419,7 +1472,7 @@ bool AINAV_AddUseMovementTask(const NavAgentProfile* NavProfile, const Vector& S
 
 bool AINAV_AddMoveMovementTask(const NavAgentProfile* NavProfile, const Vector& StartPoint, const Vector& MoveLocation, const edict_t* TriggerTarget, AvHAIMoveTask& NewTask, const AvHAIPathNode* RelevantMoveInfo)
 {
-	if (!NavProfile || !NavProfile->IsValid()) { return false; }
+ 	if (!NavProfile || !NavProfile->IsValid()) { return false; }
 
 	Vector PathEndPoint = ZERO_VECTOR;
 

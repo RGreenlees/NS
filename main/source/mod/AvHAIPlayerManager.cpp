@@ -636,24 +636,7 @@ void AIMGR_UpdateAIPlayers()
 				AIPlayer->OnNavMeshModified(RecentlyModifiedNavMeshes[i]);
 			}
 
-			if (IsPlayerCommander(AIPlayer->Edict))
-			{
-				if (UpdateIndex == -1)
-				{
-					AIPlayer->Think(FrameDelta);
-				}
-			}
-			else
-			{
-				if (UpdateIndex > -1 && BotIndex >= UpdateIndex && NumBotsThinkThisFrame < BotsPerFrame)
-				{
-					AIPlayer->Think(FrameDelta);
-
-					NumBotsThinkThisFrame++;
-				}
-
-				BotIndex++;
-			}
+			AIPlayer->Think(FrameDelta);
 		}
 
 		AIPlayer->EndThink(FrameDelta);

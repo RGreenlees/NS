@@ -9,6 +9,7 @@
 
 #include <unordered_map>
 #include "AvHSharedUtil.h"
+#include <unordered_set>
 
 int m_spriteTexture;
 
@@ -778,137 +779,113 @@ char* UTIL_TaskTypeToChar(const EAITaskType TaskType)
 	return "None";
 }
 
-void AITASK_GenerateGuardWatchPoints(AvHAIPlayer* AIPlayer, const Vector& GuardLocation)
+// Helper to compute the center of a Detour polygon or off-mesh connection in GoldSrc space
+Vector GetPolyWatchPos(const dtNavMesh* navMesh, dtPolyRef polyRef)
 {
-	if (!AIPlayer || !AIPlayer->IsValid() || !IsPlayerActiveInGame(AIPlayer->Edict)) { return; }
+	const dtMeshTile* tile = nullptr;
+	const dtPoly* poly = nullptr;
 
-	AIPlayer->GuardInfo.GuardPoints.clear();
-
-	const AvHTeamNumber BotTeam = AIPlayer->Player->GetTeam();
-	const AvHTeamNumber EnemyTeam = AIMGR_GetEnemyTeam(BotTeam);
-
-	const bool bEnemyIsAlien = GetGameRules()->GetTeam(EnemyTeam)->GetTeamType() == AVH_CLASS_TYPE_ALIEN;
-
-	const EAINavProfileIndex TestNavProfileIndex = (bEnemyIsAlien) ? EAINavProfileIndex::NAV_PROFILE_SKULK : EAINavProfileIndex::NAV_PROFILE_MARINE;
-
-	const NavAgentProfile* NavProfile = GetBaseAgentProfile(TestNavProfileIndex);
-
-	AvHAIPath TestPath;
-
-	vector<const AvHAIHive*> AllHives = AITAC_GetAllHives();
-
-	for (auto it = AllHives.begin(); it != AllHives.end(); it++)
+	if (dtStatusFailed(navMesh->getTileAndPolyByRef(polyRef, &tile, &poly)))
 	{
-		const AvHAIHive* ThisHive = (*it);
+		return ZERO_VECTOR;
+	}
 
-		if (!ThisHive) { continue; }
+	float dtCenter[3] = { 0.0f, 0.0f, 0.0f };
 
-		const Vector HiveFloorLocation = ThisHive->GetFloorLocation(TestNavProfileIndex);
+	for (int i = 0; i < poly->vertCount; ++i)
+	{
+		const float* v = &tile->verts[poly->verts[i] * 3];
+		dtCenter[0] += v[0];
+		dtCenter[1] += v[1];
+		dtCenter[2] += v[2];
+	}
 
-		if (vIsZero(HiveFloorLocation)) { continue; }
+	if (poly->vertCount > 0)
+	{
+		float inv = 1.0f / static_cast<float>(poly->vertCount);
+		dtCenter[0] *= inv;
+		dtCenter[1] *= inv;
+		dtCenter[2] *= inv;
+	}
 
-		if (UTIL_QuickTrace(AIPlayer->Edict, GuardLocation, ThisHive->Location)) { continue; }
+	const Vector gsPos = UTIL_VecDetourToGoldSrc(dtCenter);
 
-		if (UTIL_QuickTrace(AIPlayer->Edict, GuardLocation + Vector(0.0f, 0.0f, 10.0f), ThisHive->Location) || vDist2DSq(GuardLocation, ThisHive->Location) < sqrf(UTIL_MetresToGoldSrcUnits(10.0f))) { continue; }
+	// Aim lower for vents/off-mesh links, chest/head height for standard floor polys
+	const float zOffset = (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) ? 16.0f : 48.0f;
 
-		const bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, HiveFloorLocation, &TestPath, UTIL_MetresToGoldSrcUnits(10.0f));
+	return Vector(gsPos.x, gsPos.y, gsPos.z + zOffset);
+}
 
-		if (!bFoundPath) { continue; }
+std::vector<Vector> UTIL_GenerateGuardWatchPoints(const Vector& GuardLocation)
+{
+	std::vector<Vector> Results;
 
-		const Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
-		const Vector FurtherFloorPoint = UTIL_FindFloor(FurthestPoint, nullptr) + Vector(0.0f, 0.0f, 36.0f);
+	const NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(EAINavMeshIndex::NAV_MESH_REGULAR);
 
-		const Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
+	if (!FoundMesh) { return Results; }
 
-		bool bShouldAdd = true;
+	const NavAgentProfile* NavProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK);
 
-		for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
+	std::vector<AvHAIResourceNode*> AllNodes = AITAC_GetAllResourceNodes();
+
+	dtPolyRef CoarsePolys[MAX_PATH_POLY];
+
+	for (const AvHAIResourceNode* Node : AllNodes)
+	{
+		if (!Node || !Node->IsValid()) { continue; }
+
+		const Vector NodeLocation = Node->Location;
+
+		const int32 NumPolys = AINAV_FindCoarsePathClosestToPoint(NavProfile, NodeLocation, GuardLocation, CoarsePolys, MAX_PATH_POLY);
+
+		if (NumPolys == 0) { continue; }
+
+		// Skip POIs that are right on top of the guard spot
+		if (vDist2DSq(NodeLocation, GuardLocation) < sqrf(UTIL_MetresToGoldSrcUnits(3.0f))
+			|| UTIL_QuickTrace(nullptr, GuardLocation + Vector(0.0f, 0.0f, 18.0f), NodeLocation + Vector(0.0f, 0.0f, 18.0f))) { continue; }
+
+		// Walk backward from the bot (pathCount - 1) toward the POI (0)
+		// to find the furthest polygon along the approach route that we can still see.
+		Vector BestVisibleApproach = ZERO_VECTOR;
+
+		for (int i = NumPolys - 2; i >= 0; --i)
 		{
-			const Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
+			const Vector CandidatePosition = GetPolyWatchPos(FoundMesh->NavMeshRef, CoarsePolys[i]);
 
-			if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
+			if (vIsZero(CandidatePosition)) { break; }
+
+			if (!UTIL_QuickTrace(nullptr, GuardLocation + Vector(0.0f, 0.0f, 18.0f), CandidatePosition))
 			{
-				bShouldAdd = false;
 				break;
 			}
+
+			BestVisibleApproach = CandidatePosition;
 		}
 
-		if (bShouldAdd)
+		if (!vIsZero(BestVisibleApproach))
 		{
-			AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
-		}
-	}
+			const Vector LookDir = vGetNormalized(BestVisibleApproach - GuardLocation);
+			bool bShouldAdd = true;
 
-	if (AIMGR_GetEnemyTeamType(EnemyTeam) == AVH_CLASS_TYPE_MARINE)
-	{
-		if (!UTIL_QuickTrace(nullptr, GuardLocation, AITAC_GetTeamStartingLocation(EnemyTeam)))
-		{
-			bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, AITAC_GetTeamStartingLocation(EnemyTeam), &TestPath, 500.0f);
-
-			if (bFoundPath)
+			for (const Vector& Existing : Results)
 			{
-				Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
-				FurthestPoint.z += 64.0f;
+				const Vector ExistingDir = vGetNormalized(Existing - GuardLocation);
 
-				Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
-
-				bool bShouldAdd = true;
-
-				for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
+				if (vDotProduct(ExistingDir, LookDir) > 0.85f)
 				{
-					Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
-
-					if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
-					{
-						bShouldAdd = false;
-						break;
-					}
+					bShouldAdd = false;
+					break;
 				}
+			}
 
-				if (bShouldAdd)
-				{
-					AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
-				}
+			if (bShouldAdd)
+			{
+				Results.push_back(BestVisibleApproach);
 			}
 		}
 	}
 
-	if (AIMGR_GetTeamType(AIPlayer->Player->GetTeam()) == AVH_CLASS_TYPE_MARINE)
-	{
-		if (!UTIL_QuickTrace(AIPlayer->Edict, GuardLocation, AITAC_GetTeamStartingLocation(AIPlayer->Player->GetTeam())))
-		{
-			if (vDist2DSq(GuardLocation, AITAC_GetTeamStartingLocation(AIPlayer->Player->GetTeam())) > sqrf(UTIL_MetresToGoldSrcUnits(15.0f)))
-			{
-				bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, GuardLocation, AITAC_GetTeamStartingLocation(BotTeam), &TestPath, 500.0f);
-
-				if (bFoundPath)
-				{
-					Vector FurthestPoint = AINAV_GetFurthestVisiblePointOnPath(AIPlayer->GetEyePosition(), ZERO_VECTOR, &TestPath);
-					FurthestPoint.z += 64.0f;
-
-					Vector LookDir = vGetNormalized(FurthestPoint - GuardLocation);
-
-					bool bShouldAdd = true;
-
-					for (auto it = AIPlayer->GuardInfo.GuardPoints.begin(); it != AIPlayer->GuardInfo.GuardPoints.end(); it++)
-					{
-						Vector ThisLookDir = vGetNormalized((*it) - GuardLocation);
-
-						if (vDotProduct(ThisLookDir, LookDir) > 0.8f)
-						{
-							bShouldAdd = false;
-							break;
-						}
-					}
-
-					if (bShouldAdd)
-					{
-						AIPlayer->GuardInfo.GuardPoints.push_back(FurthestPoint);
-					}
-				}
-			}
-		}
-	}
+	return Results;
 }
 
 bool UTIL_GetStructureCollisionSizeForUser3(AvHUser3 inUser3, vec3_t& outMinSize, vec3_t& outMaxSize)

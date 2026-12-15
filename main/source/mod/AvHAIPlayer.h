@@ -52,6 +52,22 @@ struct AvHAIGuardInfo
 	float ThisGuardLookTime = 0.0f; // How long should we watch this area for?
 	float ThisGuardStandTime = 0.0f; // How long should we watch this area for?
 	float GuardStartStandTime = 0.0f; // How long should we watch this area for?
+	AvHAIMoveTask GuardMoveTask;
+
+	void Clear()
+	{
+		GuardLocation = g_vecZero;
+		GuardStandPosition = g_vecZero;
+		GuardPoints.clear();
+		NumGuardPoints = 0;
+		GuardLookLocation = g_vecZero;
+		GuardRadius = 0.0f;
+		GuardStartLookTime = 0.0f;
+		ThisGuardLookTime = 0.0f;
+		ThisGuardStandTime = 0.0f;
+		GuardStartStandTime = 0.0f;
+		GuardMoveTask.Clear();
+	}
 };
 
 // Bot skill settings. Affects things like aim accuracy and speed.

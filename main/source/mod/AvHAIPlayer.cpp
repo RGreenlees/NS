@@ -250,10 +250,59 @@ void AvHAIPlayer::DroneThink(float DeltaTime)
 
 void AvHAIPlayer::TestNavThink(float DeltaTime)
 {
+	if (IsPlayerAlien(Edict))
+	{
+		int32 NumGorges = AITAC_GetNumPlayersOnTeamOfClass(Player->GetTeam(), AVH_USER3_ALIEN_PLAYER2, nullptr);
+
+		if (NumGorges == 0)
+		{
+			const float CurrentResources = Player->GetResources();
+
+			if (CurrentResources < BALANCE_VAR(kGorgeCost))
+			{
+				Player->GiveResources(BALANCE_VAR(kGorgeCost) - CurrentResources);
+			}
+
+			RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_GORGE);
+
+			return;
+		}
+
+		int32 NumLerks = AITAC_GetNumPlayersOnTeamOfClass(Player->GetTeam(), AVH_USER3_ALIEN_PLAYER3, nullptr);
+
+		if (NumLerks == 0)
+		{
+			const float CurrentResources = Player->GetResources();
+
+			if (CurrentResources < BALANCE_VAR(kLerkCost))
+			{
+				Player->GiveResources(BALANCE_VAR(kLerkCost) - CurrentResources);
+			}
+
+			RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_LERK);
+
+			return;
+		}
+
+		int32 NumFades = AITAC_GetNumPlayersOnTeamOfClass(Player->GetTeam(), AVH_USER3_ALIEN_PLAYER4, nullptr);
+
+		if (NumFades == 0)
+		{
+			const float CurrentResources = Player->GetResources();
+
+			if (CurrentResources < BALANCE_VAR(kFadeCost))
+			{
+				Player->GiveResources(BALANCE_VAR(kFadeCost) - CurrentResources);
+			}
+
+			RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_FADE);
+
+			return;
+		}
+	}
+
 	if (!vIsZero(DebugDestination))
 	{
-		UTIL_DrawLine(INDEXENT(1), GetLocation(), DebugDestination);
-
 		EAINavMoveResult Result = MoveTo(DebugDestination);
 
 		if (Result == EAINavMoveResult::NAV_MOVE_CORE_PATH_COMPLETE)
@@ -936,11 +985,64 @@ void AvHAIPlayer::GuardArea(const Vector& GuardPosition, float MaxRadius)
 {
 	if (vIsZero(GuardPosition)) { return; }
 
-	GuardInfo.GuardRadius = MaxRadius;
+	const bool bStayInPosition = (MaxRadius <= GetPlayerRadius());
 
-	if (!vEquals(GuardPosition, GuardInfo.GuardLocation))
+	if (!vEquals(GuardPosition, GuardInfo.GuardLocation, 64.0f))
 	{
+		GuardInfo.Clear();
+		GuardInfo.GuardLocation = GuardPosition;
+	}
 
+	if (gpGlobals->time > GuardInfo.ThisGuardStandTime)
+	{
+		GuardInfo.GuardMoveTask.Clear();
+		GuardInfo.GuardStandPosition = GuardPosition;
+
+		if (!bStayInPosition)
+		{
+			// We will only look for walk points, so the bot doesn't end up climbing ladders and using lifts while guarding this area
+			const Vector NewStandPoint = AIMESH_GetRandomPointOnNavmeshInRadius(GetNavProfile(), GuardInfo.GuardLocation, MaxRadius, false, EAINavMovementFlag::NAV_FLAG_WALK);
+
+			if (!vIsZero(NewStandPoint))
+			{
+				GuardInfo.GuardStandPosition = NewStandPoint;
+				AINAV_AddMoveMovementTask(GetNavProfile(), GuardInfo.GuardLocation, NewStandPoint, nullptr, GuardInfo.GuardMoveTask);
+			}
+		}
+
+		GuardInfo.ThisGuardStandTime = (bStayInPosition)
+			? gpGlobals->time + 1000.0f
+			: gpGlobals->time + frandrange(5.0f, 10.0f);
+
+		GuardInfo.GuardPoints = UTIL_GenerateGuardWatchPoints(GuardInfo.GuardStandPosition);
+		GuardInfo.NumGuardPoints = GuardInfo.GuardPoints.size();
+	}
+
+	if (gpGlobals->time > GuardInfo.ThisGuardLookTime)
+	{
+		if (GuardInfo.GuardPoints.size() == 0)
+		{
+			GuardInfo.GuardLookLocation = AIMESH_GetRandomPointOnNavmeshInRadius(GetNavProfile(), GetLocation(), UTIL_MetresToGoldSrcUnits(5.0f), true);
+		}
+		else
+		{
+			GuardInfo.GuardLookLocation = GuardInfo.GuardPoints[irandrange(0, GuardInfo.GuardPoints.size() - 1)];
+		}
+
+		GuardInfo.ThisGuardLookTime = gpGlobals->time + frandrange(2.0f, 5.0f);
+	}
+
+	if (!HasLookTarget() && !vIsZero(GuardInfo.GuardLookLocation))
+	{
+		LookAt(GuardInfo.GuardLookLocation);
+	}
+
+	if (GuardInfo.GuardMoveTask.IsValid())
+	{
+		if (!MoveComponent.IsMovementTaskComplete(&GuardInfo.GuardMoveTask))
+		{
+			MoveComponent.ProgressMoveTask(&GuardInfo.GuardMoveTask);
+		}
 	}
 }
 

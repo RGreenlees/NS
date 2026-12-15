@@ -15,6 +15,8 @@
 #include "AvHAIConstants.h"
 #include "AvHAITask.h"
 
+#include <vector>
+
 template<class T> inline bool EnumHasAnyFlags(T a, T b) { return (static_cast<uint32>(a) & static_cast<uint32>(b)) > 0; }
 template<class T> inline bool EnumHasAllFlags(T a, T b) { return (static_cast<uint32>(a) & static_cast<uint32>(b)) == static_cast<uint32>(b); }
 template<class T> inline void EnumAddFlags(T& a, T b) { a = static_cast<T>(static_cast<uint32>(a) | static_cast<uint32>(b)); }
@@ -39,6 +41,8 @@ string UTIL_GetLocationName(Vector Location);
 
 Vector UTIL_GetClosestPointOnEntityToLocation(const Vector UserLocation, const edict_t* Entity, float EntityScale = 1.0f);
 Vector UTIL_GetClosestPointOnEntityToLocation(const Vector Location, const edict_t* Entity, const Vector EntityLocation, float EntityScale = 1.0f);
+
+std::vector<Vector> UTIL_GenerateGuardWatchPoints(const Vector& GuardLocation);
 
 Vector GetVisiblePointOnPlayerFromObserver(edict_t* Observer, edict_t* TargetPlayer);
 

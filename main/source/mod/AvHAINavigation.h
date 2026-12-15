@@ -383,6 +383,7 @@ Vector AINAV_AdjustPointForPathfinding(const NavAgentProfile* NavProfile, const 
 
 bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance);
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance);
+int32 AINAV_FindCoarsePathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, dtPolyRef* PolyPath, int32 MaxPathSize = MAX_PATH_POLY);
 void AINAV_AdjustPathForFlight(AvHAIPath* Path);
 
 edict_t* AINAV_GetMovementObjectForPathNode(const NavAgentProfile* NavProfile, AvHAIPathNode* PathNode);

@@ -177,6 +177,8 @@ struct NavAgentProfile
 	{
 		Filters.setExcludeFlags(0);
 		Filters.setIncludeFlags(static_cast<unsigned int>(InFlags));
+		AgentStandHullIndex = human_hull;
+		AgentCrouchHullIndex = head_hull;
 	}
 
 	inline bool IsValid() const

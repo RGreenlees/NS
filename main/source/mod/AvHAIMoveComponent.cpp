@@ -192,8 +192,8 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 			if (BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_PREPARING
 				|| BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
 			{
-				OwningAIPlayer->LookAt(CurrentPathNode->ToLocation);
-				// TODO: Add some kind of waiting behaviour here. Looking around or something.
+				OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+
 				return EAINavMoveResult::NAV_MOVE_SUCCESS;
 			}
 		}
@@ -984,6 +984,7 @@ void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 			if (AvHSUGetIsEnoughRoomForHull(PointOnPath, AvHMUGetHull(OwningAIPlayer->IsCrouching(), OwningAIPlayer->Edict->v.iuser3), OwningAIPlayer->Edict->v.pContainingEntity))
 			{
 				Edict->v.origin = PointOnPath;
+				CurrentPathNode->TimeSinceProgressMade = 0.0f;
 				return;
 			}
 
@@ -995,6 +996,7 @@ void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 			if (AvHSUGetIsEnoughRoomForHull(PointOnPath, AvHMUGetHull(OwningAIPlayer->IsCrouching(), Edict->v.iuser3), Edict->v.pContainingEntity))
 			{
 				Edict->v.origin = PointOnPath;
+				CurrentPathNode->TimeSinceProgressMade = 0.0f;
 				return;
 			}
 
@@ -1003,6 +1005,7 @@ void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 			if (AvHSUGetIsEnoughRoomForHull(PointOnPath, AvHMUGetHull(OwningAIPlayer->IsCrouching(), Edict->v.iuser3), Edict->v.pContainingEntity))
 			{
 				Edict->v.origin = PointOnPath;
+				CurrentPathNode->TimeSinceProgressMade = 0.0f;
 				return;
 			}
 
@@ -1019,6 +1022,7 @@ void AvHAIMoveComponent::CheckGroundMoveStuckAndReact(AvHAIPath* Path)
 			if (AvHSUGetIsEnoughRoomForHull(CheckPoint, AvHMUGetHull(OwningAIPlayer->IsCrouching(), OwningAIPlayer->Edict->v.iuser3), OwningAIPlayer->Edict->v.pContainingEntity))
 			{
 				OwningAIPlayer->Edict->v.origin = CheckPoint;
+				CurrentPathNode->TimeSinceProgressMade = 0.0f;
 			}
 
 			return;
@@ -2295,8 +2299,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		{
 			const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
 
-			// TODO: Add a looking around behaviour so they don't just freeze
-			if (bIsWaitingToBoard) { return true; }
+			if (bIsWaitingToBoard)
+			{
+				OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+				return true;
+			}
 
 			AvHAIMoveTask NewDestinationTask;
 
@@ -2357,8 +2364,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 				{
 					const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
 
-					// TODO: Add a looking around behaviour so they don't just freeze
-					if (bIsWaitingToBoard) { return true; }
+					if (bIsWaitingToBoard)
+					{
+						OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+						return true;
+					}
 
 					AvHAIMoveTask NewDestinationTask;
 
@@ -2407,8 +2417,11 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	{
 		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
 
-		// TODO: Add a looking around behaviour so they don't just freeze
-		if (bIsWaitingToBoard) { return true; }
+		if (bIsWaitingToBoard)
+		{
+			OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+			return true;
+		}
 
 		AvHAIMoveTask NewDestinationTask;
 
@@ -2446,8 +2459,11 @@ bool AvHAIMoveComponent::NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Pl
 	{
 		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
 
-		// TODO: Add a looking around behaviour so they don't just freeze
-		if (bIsWaitingToBoard) { return true; }
+		if (bIsWaitingToBoard)
+		{
+			OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+			return true;
+		}
 
 		AvHAIMoveTask NewDestinationTask;
 
@@ -2526,6 +2542,8 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 				return MoveToWithoutNav(LiftPosition) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 			}
 		}
+
+		OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
 
 		return true;
 	}
@@ -3717,8 +3735,11 @@ void AvHAIMoveComponent::HandleLadderPlayerAvoidance(const AvHAIPathNode* Curren
 
 		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
 
-		// TODO: Add a looking around behaviour so they don't just freeze
-		if (bIsWaitingToBoard) { return; }
+		if (bIsWaitingToBoard)
+		{
+			OwningAIPlayer->GuardArea(CurrentPathNode->FromLocation, 0.0f);
+			return;
+		}
 
 		AvHAIMoveTask NewMoveTask;
 		const bool bAddedMoveTask = AINAV_AddMoveMovementTask(ActiveNavProfile, OwningAIPlayer->GetBottomOfHitbox(), CurrentPathNode->FromLocation, nullptr, NewMoveTask, CurrentPathNode);
@@ -3810,12 +3831,18 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 
 	if (IsPlayerInUseRange(Edict, MoveTask->TaskTarget))
 	{
+		const DynamicMapObjectHandle TriggerHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TaskTarget);
 		const DynamicMapObjectHandle TriggerTargetHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TriggerToActivate);
 
+		const DynamicMapObject* Trigger = TriggerHandle.GetObjectRef();
 		const DynamicMapObject* TriggerTarget = TriggerTargetHandle.GetObjectRef();
 
-		if (TriggerTarget && TriggerTarget->IsValid() && TriggerTarget->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE)
+		const bool bTriggerIsIdle = Trigger && Trigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
+		const bool bTargetIsIdle = TriggerTarget && TriggerTarget->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
+
+		if (!bTriggerIsIdle || !bTargetIsIdle)
 		{
+			OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
 			return EAINavMoveResult::NAV_MOVE_SUCCESS;
 		}
 
@@ -3955,6 +3982,23 @@ bool AvHAIMoveComponent::IsUseMovementTaskComplete(const AvHAIMoveTask* Task)
 
 	if (!UTIL_IsEdictActive(Task->TaskTarget)) { return true; }
 
+	const DynamicMapObjectHandle TriggerTargetObjectHandle = AIMAP_GetDynamicObjectByEdict(Task->TriggerToActivate);
+
+	const DynamicMapObject* TriggerTargetObject = TriggerTargetObjectHandle.GetObjectRef();
+
+	if (TriggerTargetObject)
+	{
+		if (Task->RelatedPathData.IsValidMove())
+		{
+			if (Task->RelatedPathData.HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
+			{
+				return !AIMAP_PlatformNeedsActivating(Task->NavProfile, TriggerTargetObjectHandle, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation);
+			}
+		}
+
+		if (TriggerTargetObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { return true; }
+	}
+
 	const DynamicMapObjectHandle TriggerObjectHandle = AIMAP_GetDynamicObjectByEdict(Task->TaskTarget);
 
 	const DynamicMapObject* TriggerObject = TriggerObjectHandle.GetObjectRef();
@@ -3962,15 +4006,6 @@ bool AvHAIMoveComponent::IsUseMovementTaskComplete(const AvHAIMoveTask* Task)
 	if (TriggerObject && TriggerObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE)
 	{
 		return true;
-	}
-
-	const DynamicMapObjectHandle TriggerTargetObjectHandle = AIMAP_GetDynamicObjectByEdict(Task->TriggerToActivate);
-
-	const DynamicMapObject* TriggerTargetObject = TriggerTargetObjectHandle.GetObjectRef();
-
-	if (TriggerTargetObject)
-	{
-		if (TriggerTargetObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { return true; }
 	}
 
 	return false;

@@ -25,7 +25,7 @@ AvHAISkillLevel BotSkillLevels[4];
 std::vector<EAIHiveTechStatus> ChamberSequence;
 
 std::default_random_engine rng;
-bool bRNGSeeded = false;
+static bool bRNGSeeded = false;
 
 string DefaultBotNames[MAX_PLAYERS] = { "MrRobot",
                                     "Wall-E",

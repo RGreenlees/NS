@@ -1554,28 +1554,17 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 		theSuccess = true;
 	}
 #endif
-	else if (FStrEq(pcmd, "testflight"))
+	else if (FStrEq(pcmd, "testguard"))
 	{
-		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
+		edict_t* theEdict = theAvHPlayer->edict();
 
-		if (AIPlayers.size() > 0)
+		Vector GuardPosition = UTIL_GetFloorUnderEntity(theEdict);
+
+		std::vector<Vector> GuardPoints = UTIL_GenerateGuardWatchPoints(GuardPosition + Vector(0.0f, 0.0f, 36.0f));
+
+		for (const Vector& GuardPoint : GuardPoints)
 		{
-			AvHAIPlayer* Bot = AIPlayers[0];
-
-			if (Bot && Bot->IsValid())
-			{
-				std::vector<FlightPathNode> Points;
-
-				const bool bFoundPath = AIFLIGHT_FindPath(Bot->GetLocation(), INDEXENT(1)->v.origin, *Bot->GetNavProfile(), 16.0f, Points);
-
-				if (bFoundPath)
-				{
-					for (int32 i = 0; i < Points.size(); i++)
-					{
-						UTIL_DrawLine(INDEXENT(1), Points[i].FromLocation, Points[i].ToLocation, 20.0f);
-					}
-				}
-			}
+			UTIL_DrawLine(theEdict, theEdict->v.origin, GuardPoint, 10.0f);
 		}
 
 		theSuccess = true;
