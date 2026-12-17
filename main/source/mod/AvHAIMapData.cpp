@@ -143,17 +143,16 @@ bool AIMAP_PopulateDynamicDoorObject(edict_t* DoorObject)
 	NewObject.Type = EAIDynamicMapObjectType::MAPOBJECT_DOOR;
 
 	Vector DoorCentre = UTIL_GetCentreOfEntity(NewObject.Edict);
-	const bool bZeroOrigin = (vIsZero(DoorRef->m_vecPosition1));
 
 	DynamicMapObjectStop FirstStop;
-	FirstStop.StopLocation = (bZeroOrigin) ? DoorCentre : DoorRef->m_vecPosition1;
+	FirstStop.StopLocation = DoorCentre;
 	FirstStop.WaitTime = 0.0f;
 	FirstStop.bWaitForRetrigger = true;
 
 	NewObject.StopPoints.push_back(FirstStop);
 
 	DynamicMapObjectStop SecondStop;
-	SecondStop.StopLocation = (bZeroOrigin) ? DoorCentre + DoorRef->m_vecPosition2 : DoorRef->m_vecPosition2;
+	SecondStop.StopLocation = DoorCentre + (DoorRef->m_vecPosition2 - DoorRef->m_vecPosition1);
 	SecondStop.WaitTime = NewObject.Wait;
 	SecondStop.bWaitForRetrigger = ((NewObject.Edict->v.spawnflags & SF_DOOR_NO_AUTO_RETURN) || NewObject.Wait < 0.0f);
 
@@ -635,6 +634,21 @@ void AIMAP_UpdateDynamicMapObjects()
 			continue;
 		}
 
+		for (auto TriggerIt = ThisObject->Triggers.begin(); TriggerIt != ThisObject->Triggers.end();)
+		{
+			const DynamicMapObjectHandle& ThisTrigger = *TriggerIt;
+
+			DynamicMapObject* ThisTriggerRef = ThisTrigger.GetObjectRef_Mutable();
+
+			if (!ThisTriggerRef || !ThisTriggerRef->IsValid() || ThisTriggerRef->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC)
+			{
+				TriggerIt = ThisObject->Triggers.erase(TriggerIt);
+				continue;
+			}
+
+			++TriggerIt;
+		}
+
 		CBaseToggle* ToggleEntityRef = dynamic_cast<CBaseToggle*>(CBaseEntity::Instance(ThisObject->Edict));
 
 		if (ToggleEntityRef)
@@ -1096,14 +1110,14 @@ DynamicMapObjectHandle AIMAP_GetBestTriggerForObject_Internal(const NavAgentProf
 	float MinDist = FLT_MAX;
 
 	// This object is triggered by itself, such as a door set to USE_ONLY or a func_plat which needs to be touched to activate
-	if (ObjectToActivate->Triggers.size() == 1 && ObjectToActivate->Triggers[0] == ObjectToActivate->Edict)
+	if (ObjectToActivate->Triggers.size() == 1 && ObjectToActivate->Triggers[0].GetObjectRef() == ObjectToActivate)
 	{
-		return AIMAP_GetDynamicObjectByEdict(ObjectToActivate->Triggers[0]);
+		return ObjectToActivate->Triggers[0];
 	}
 
 	for (auto it = ObjectToActivate->Triggers.begin(); it != ObjectToActivate->Triggers.end(); it++)
 	{
-		DynamicMapObjectHandle FoundObjectHandle = AIMAP_GetDynamicObjectByEdict(*it);
+		DynamicMapObjectHandle FoundObjectHandle = *it;
 
 		const DynamicMapObject* ThisTrigger = FoundObjectHandle.GetObjectRef();
 
@@ -1381,27 +1395,46 @@ void AIMAP_OnStaticObjectBecomeIdle(DynamicMapObject* Object)
 {
 	if (!Object || !Object->IsValid()) { return; }
 
-	// Static object can never move again under any circumstances, so just block any movement through it
+	// It is possible for a static object to become idle if it is a door that was previously triggerable but is no longer.
+	// For example: It is activated by a trigger_once and, once triggered, can never be triggered again.
+
+	// In theory, a static object should never move again under any circumstances, since all means of triggering it are gone. Just block any pathing through it.
 
 	AIMAP_ApplyTempObstaclesToObject(Object, EAINavArea::NAV_AREA_NULL);
 
 	if (Object->StopPoints.empty()) { return; }
 
-	int CurrStopIndex = (Object->NextStopIndex > 0) ? Object->NextStopIndex - 1 : Object->StopPoints.size() - 1;
+	const Vector ObjectLocation = UTIL_GetCentreOfEntity(Object->Edict);
+	int32 CurrentStopIndex = 0;
 
-	for (auto it = Object->StopPoints[CurrStopIndex].AffectedConnections.begin(); it != Object->StopPoints[CurrStopIndex].AffectedConnections.end();)
+	for (auto StopIt = Object->StopPoints.begin(); StopIt != Object->StopPoints.end(); StopIt++)
 	{
-		OffMeshConnectionHandle& ThisConnectionHandle = (*it);
+		DynamicMapObjectStop* ThisStop = &(*StopIt);
 
-		if (!ThisConnectionHandle.IsValid())
+		if (!ThisStop || !vEquals(StopIt->StopLocation, ObjectLocation, 5.0f))
 		{
-			it = Object->StopPoints[CurrStopIndex].AffectedConnections.erase(it);
+			CurrentStopIndex++;
 			continue;
 		}
 
-		AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
+		for (auto it = ThisStop->AffectedConnections.begin(); it != ThisStop->AffectedConnections.end();)
+		{
+			OffMeshConnectionHandle& ThisConnectionHandle = (*it);
 
-		++it;
+			if (!ThisConnectionHandle.IsValid())
+			{
+				it = ThisStop->AffectedConnections.erase(it);
+				continue;
+			}
+
+			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
+
+			++it;
+		}
+
+		Object->NextStopIndex = (CurrentStopIndex < Object->StopPoints.size() - 1) ? CurrentStopIndex + 1 : 0;
+
+		break;
 	}
 }
 
@@ -1493,9 +1526,10 @@ void AIMAP_OnDynamicMapObjectStopIdle(DynamicMapObject* Object)
 
 void AIMAP_LinkDynamicMapObjectsToTriggers()
 {
-	for (auto objectIt = DynamicMapObjects.begin(); objectIt != DynamicMapObjects.end(); objectIt++)
+	for (auto objectIt = DynamicMapObjectHandles.begin(); objectIt != DynamicMapObjectHandles.end(); objectIt++)
 	{
-		DynamicMapObject* ThisObject = &objectIt->second;
+		DynamicMapObjectHandle& ThisObjectHandle = *objectIt;
+		DynamicMapObject* ThisObject = objectIt->GetObjectRef_Mutable();
 
 		if (!ThisObject) { continue; }
 
@@ -1506,12 +1540,12 @@ void AIMAP_LinkDynamicMapObjectsToTriggers()
 				// Gotta use this door to open it, so add the door itself as its own trigger
 				if (ThisObject->Edict->v.spawnflags & DOOR_USE_ONLY)
 				{
-					ThisObject->Triggers.push_back(ThisObject->Edict);
+					ThisObject->Triggers.push_back(ThisObjectHandle);
 				}
 				// Must be one o' them fancy touch-activamated doors. Technically the bot will still try to use the door, but they will touch it in the process so no big deal
 				else if (!ThisObject->ObjectName || ThisObject->ObjectName[0] == '\0')
 				{
-					ThisObject->Triggers.push_back(ThisObject->Edict);
+					ThisObject->Triggers.push_back(ThisObjectHandle);
 				}
 			}
 			break;
@@ -1534,7 +1568,7 @@ void AIMAP_LinkDynamicMapObjectsToTriggers()
 
 					if (LinkType != EAITriggerLinkType::NOT_LINKED)
 					{
-						OtherObject->Triggers.push_back(ThisObject->Edict);
+						OtherObject->Triggers.push_back(ThisObjectHandle);
 
 						if (LinkType == EAITriggerLinkType::LINKED_DIRECT)
 						{
@@ -1552,15 +1586,16 @@ void AIMAP_LinkDynamicMapObjectsToTriggers()
 
 	// Now do a secondary sweep for platform objects specifically. This is because a platform will be self-activated IF the toggle flag
 	// is not set AND if nothing else is already targeting it
-	for (auto objectIt = DynamicMapObjects.begin(); objectIt != DynamicMapObjects.end(); objectIt++)
+	for (auto objectIt = DynamicMapObjectHandles.begin(); objectIt != DynamicMapObjectHandles.end(); objectIt++)
 	{
-		DynamicMapObject* ThisObject = &objectIt->second;
+		DynamicMapObjectHandle& ThisObjectHandle = *objectIt;
+		DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef_Mutable();
 
 		if (!ThisObject || ThisObject->Type != EAIDynamicMapObjectType::MAPOBJECT_PLATFORM) { continue; }
 
 		if (ThisObject->Triggers.size() == 0 && !(ThisObject->Edict->v.flags & SF_PLAT_TOGGLE))
 		{
-			ThisObject->Triggers.push_back(ThisObject->Edict);
+			ThisObject->Triggers.push_back(ThisObjectHandle);
 		}
 	}
 }
@@ -1721,7 +1756,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
 			{
 				return SearchObject;
 			}
@@ -1736,7 +1771,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
 					return ThisObject;
 				}
@@ -1745,7 +1780,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
 			{
 				return SearchObject;
 			}
@@ -1760,7 +1795,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
 					return ThisObject;
 				}
@@ -1774,7 +1809,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
 			{
 				return SearchObject;
 			}
@@ -1789,7 +1824,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
 					return ThisObject;
 				}
@@ -1798,7 +1833,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
 			{
 				return SearchObject;
 			}
@@ -1813,7 +1848,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
 					return ThisObject;
 				}
@@ -1826,7 +1861,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 	if (SearchObject != nullptr)
 	{
-		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
 		{
 			return SearchObject;
 		}
@@ -1841,7 +1876,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObject;
 			}
@@ -2025,12 +2060,12 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
 
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
@@ -2039,9 +2074,11 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 		return NullHandle;
 	}
 
-	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL))
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_JUMP))
 	{
-		const Vector TargetLoc = Vector(ToLoc.x, ToLoc.y, FromLoc.z);
+		const Vector MidLoc = (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL) || FromLoc.z > ToLoc.z)
+			? Vector(ToLoc.x, ToLoc.y, FromLoc.z)
+			: Vector(FromLoc.x, FromLoc.y, ToLoc.z);
 
 		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
 		{
@@ -2053,12 +2090,12 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject == IgnoreObject)) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, MidLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
 
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(MidLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
@@ -2079,7 +2116,7 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 			if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, ToLoc, Vector(8.0f, 8.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(FromLoc, ToLoc, Vector(8.0f, 8.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
@@ -2101,12 +2138,12 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 		if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject == IgnoreObject)) { continue; }
 
-		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 		{
 			return ThisObjectHandle;
 		}
 
-		if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 18.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+		if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 		{
 			return ThisObjectHandle;
 		}
@@ -2135,7 +2172,7 @@ void AIMAP_PopulateConnectionsAffectedByDynamicObject(DynamicMapObjectHandle& Ob
 
 	DynamicMapObject* Object = ObjectHandle.GetObjectRef_Mutable();
 
-	const int InvalidIndex = static_cast<int>(EAINavMeshIndex::NAV_MESH_INVALID);
+	const int InvalidMeshIndex = static_cast<int>(EAINavMeshIndex::NAV_MESH_INVALID);
 
 	for (auto stopIt = Object->StopPoints.begin(); stopIt != Object->StopPoints.end(); stopIt++)
 	{
@@ -2146,7 +2183,7 @@ void AIMAP_PopulateConnectionsAffectedByDynamicObject(DynamicMapObjectHandle& Ob
 		ThisStop->AffectedConnections.clear();
 	}
 
-	for (int i = 0; i < InvalidIndex; i++)
+	for (int i = 0; i < InvalidMeshIndex; i++)
 	{
 		const EAINavMeshIndex MeshIndex = static_cast<EAINavMeshIndex>(i);
 
@@ -2198,21 +2235,34 @@ bool AIMAP_IsOffMeshConnectionAffectedByObject(const DynamicMapObjectHandle& Tes
 	if (TestObject->Edict->v.solid == SOLID_NOT) { return false; }
 
 	Vector HalfExtents = (TestObject->Edict->v.size * 0.5f);
-	HalfExtents.x += 16.0f;
-	HalfExtents.y += 16.0f;
-	HalfExtents.z += 16.0f;
 
-	Vector ConnStart = Connection->FromLocation + Vector(0.0f, 0.0f, 15.0f);
-	Vector ConnEnd = Connection->ToLocation + Vector(0.0f, 0.0f, 15.0f);
+	const Vector ConnStart = UTIL_FindFloor(Connection->FromLocation) + Vector(0.0f, 0.0f, 18.0f);
+	const Vector ConnEnd = UTIL_FindFloor(Connection->ToLocation) + Vector(0.0f, 0.0f, 18.0f);
+
 	Vector MidPoint = ConnStart + ((ConnEnd - ConnStart) * 0.5f);
 	MidPoint.z = fmaxf(ConnStart.z, ConnEnd.z);
 
-	if (vBoxIntersectsAABB(ConnStart, MidPoint, Vector(16.0f, 16.0f, 18.0f), ObjectPosition - HalfExtents, ObjectPosition + HalfExtents))
+	switch (Connection->DefaultConnectionFlags)
+	{
+		case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
+			MidPoint.x = ConnStart.x;
+			MidPoint.y = ConnStart.y;
+			break;
+		case EAINavMovementFlag::NAV_FLAG_FALL:
+		case EAINavMovementFlag::NAV_FLAG_FATALFALL:
+			MidPoint.x = ConnEnd.x;
+			MidPoint.y = ConnEnd.y;
+			break;
+		default:
+			break;
+	}
+
+	if (vBoxIntersectsAABB(ConnStart, MidPoint, Vector(4.0f, 4.0f, 4.0f), ObjectPosition - HalfExtents, ObjectPosition + HalfExtents))
 	{
 		return true;
 	}
 
-	if (vBoxIntersectsAABB(MidPoint, ConnEnd, Vector(16.0f, 16.0f, 18.0f), ObjectPosition - HalfExtents, ObjectPosition + HalfExtents))
+	if (vBoxIntersectsAABB(MidPoint, ConnEnd, Vector(4.0f, 4.0f, 4.0f), ObjectPosition - HalfExtents, ObjectPosition + HalfExtents))
 	{
 		return true;
 	}
@@ -2674,7 +2724,7 @@ bool AIMAP_PlatformNeedsActivating(const NavAgentProfile* NavProfile, const Dyna
 
 	if (!Platform) { return false; }
 
-	if (Platform->Triggers.size() <= 1 || Platform->Triggers[0] == Platform->Edict) { return false; }
+	if (Platform->Triggers.size() <= 1 || Platform->Triggers[0].GetObjectRef() == Platform) { return false; }
 
 	// Obviously if the platform is idle then it needs activating regardless of where it is
 	if (Platform->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { return true; }
@@ -2926,9 +2976,7 @@ DynamicMapObjectHandle AIMAP_GetTriggerReachableFromPlatform(const DynamicMapObj
 
 	for (auto it = Platform->Triggers.begin(); it != Platform->Triggers.end(); it++)
 	{
-		DynamicMapObjectHandle ThisTriggerHandle = AIMAP_GetDynamicObjectByEdict((*it));
-
-		if (!ThisTriggerHandle.IsValid()) { continue; }
+		DynamicMapObjectHandle ThisTriggerHandle = *it;
 
 		const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
 
@@ -3058,9 +3106,7 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 
 	for (auto it = Object->Triggers.begin(); it != Object->Triggers.end(); it++)
 	{
-		const DynamicMapObjectHandle FoundHandle = AIMAP_GetDynamicObjectByEdict(*it);
-
-		if (!FoundHandle.IsValid()) { continue; }
+		const DynamicMapObjectHandle FoundHandle = *it;
 
 		const DynamicMapObject* ThisTrigger = FoundHandle.GetObjectRef();
 
@@ -3202,6 +3248,11 @@ void DynamicMapObject::UndoOffMeshConnectionChanges()
 			++it;
 		}
 	}
+}
+
+bool DynamicMapObject::IsSelfActivated() const
+{
+	return IsValid() && Triggers.size() > 0 && Triggers[0].GetObjectRef() == this;
 }
 
 DynamicMapObjectHandle::DynamicMapObjectHandle(const DynamicMapObject* ObjectRef)

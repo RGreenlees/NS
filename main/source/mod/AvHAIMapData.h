@@ -73,7 +73,7 @@ struct DynamicMapObject
 	EAIDynamicMapObjectType Type = EAIDynamicMapObjectType::MAPOBJECT_STATIC;
 	std::vector<NavTempObstacleHandle> TempObstacles; // Dynamic obstacle ref. Used to add/remove the obstacle as the door is opened/closed
 	std::vector<FlightBlockerHandle> FlightObstacles; // Flight obstacle ref. Used to add/remove obstacles from the flight graph if it is static or not
-	std::vector<edict_t*> Triggers; // Reference to the trigger edicts (e.g. func_trigger, func_button etc.)
+	std::vector<struct DynamicMapObjectHandle> Triggers; // Reference to the trigger edicts (e.g. func_trigger, func_button etc.)
 	std::vector<DynamicMapObjectStop> StopPoints; // Where the object stops when triggered. Doors will always have two stop points (open and shut positions), trains could have many
 	int NextStopIndex = 0;
 	std::vector<edict_t*> Targets;
@@ -137,10 +137,7 @@ struct DynamicMapObject
 		return Triggers.size();
 	}
 
-	bool IsSelfActivated() const
-	{
-		return IsValid() && Triggers.size() > 0 && Triggers[0] == Edict;
-	}
+	bool IsSelfActivated() const;
 
 	void UndoOffMeshConnectionChanges();
 	void ClearTemporaryObstacles();

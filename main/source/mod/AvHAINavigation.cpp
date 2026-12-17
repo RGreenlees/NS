@@ -1159,6 +1159,22 @@ bool AINAV_IsOffPhaseGateNode(const NavAgentProfile* NavProfile, const edict_t* 
 
 bool AINAV_IsOffWallClimbNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
 {
+	if (!NavProfile || !UTIL_IsEdictActive(AIPlayer) || !PathNode || !PathNode->IsValidMove()) { return true; }
+
+	const Vector BotLocation = AIPlayer->v.origin;
+
+	const Vector ClosestPointOnLine = vClosestPointOnLine(PathNode->FromLocation, PathNode->ToLocation, BotLocation);
+
+	// Check if we have somehow overshot the climb and ended up going way past it. This is only if we are at or above the required height for the climb,
+	// so under-climbing doesn't result in us flagging a false positive for losing our way
+	if (vEquals(ClosestPointOnLine, PathNode->ToLocation))
+	{
+		if (BotLocation.z >= PathNode->ToLocation.z && vDist3DSq(BotLocation, ClosestPointOnLine) > sqrf(16.0f))
+		{
+			return true;
+		}
+	}
+
 	return false;
 }
 

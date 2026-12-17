@@ -1017,7 +1017,11 @@ AvHAIPlayer* AIMGR_GetBotRefFromEdict(edict_t* PlayerEdict)
 {
 	for (auto BotIt = ActiveAIPlayers.begin(); BotIt != ActiveAIPlayers.end(); BotIt++)
 	{
-		if (BotIt->Edict == PlayerEdict) { return &(*BotIt); }
+		AvHAIPlayer* AIPlayer = &(*BotIt);
+
+		if (!AIPlayer || !AIPlayer->IsValid()) { continue; }
+
+		if (AIPlayer->Edict == PlayerEdict) { return AIPlayer; }
 	}
 
 	return nullptr;
@@ -1207,27 +1211,15 @@ AvHAIPlayer* AIMGR_GetDebugAIPlayer()
 	return DebugAIPlayer;
 }
 
-void AIMGR_SetDebugAIPlayer(edict_t* SpectatingPlayer, edict_t* AIPlayer)
+void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer)
 {
-
-	int PlayerIndex = ENTINDEX(SpectatingPlayer) - 1;
-
-	if (FNullEnt(AIPlayer))
+	if (!UTIL_IsEdictActive(AIPlayer))
 	{
-		DebugBots[PlayerIndex] = nullptr;
+		DebugAIPlayer = nullptr;
 		return;
 	}
 
-	for (auto it = ActiveAIPlayers.begin(); it != ActiveAIPlayers.end(); it++)
-	{
-		if (it->Edict == AIPlayer)
-		{
-			DebugBots[PlayerIndex] = it->Edict;
-			return;
-		}
-	}
-
-	DebugBots[PlayerIndex] = nullptr;
+	DebugAIPlayer = AIMGR_GetBotRefFromEdict(AIPlayer);
 }
 
 void AIDEBUG_DisplayTeamGoals()
@@ -1424,6 +1416,12 @@ void AIMGR_UpdateAISystem()
 	if (bDrawConnections)
 	{
 		AIMGR_DrawConnections();
+	}
+
+	if (DebugAIPlayer && DebugAIPlayer->IsValid())
+	{
+		DebugAIPlayer->DEBUG_DrawPath();
+		DebugAIPlayer->PrintDebugInfo();
 	}
 
 	RecentlyModifiedNavMeshes.clear();

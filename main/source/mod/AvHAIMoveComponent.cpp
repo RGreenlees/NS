@@ -2402,7 +2402,7 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	{
 		for (auto it = Platform->Triggers.begin(); it != Platform->Triggers.end(); it++)
 		{
-			DynamicMapObjectHandle ThisTriggerHandle = AIMAP_GetDynamicObjectByEdict((*it));
+			DynamicMapObjectHandle ThisTriggerHandle = *it;
 
 			const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
 
@@ -2626,7 +2626,7 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 	// We couldn't find a trigger within reach and have nowhere to get off. Use our telepathic powers to re-activate it so we're not trapped forever
 	for (auto it = PlatformRef->Triggers.begin(); it != PlatformRef->Triggers.end(); it++)
 	{
-		DynamicMapObjectHandle ThisTriggerHandle = AIMAP_GetDynamicObjectByEdict(*it);
+		DynamicMapObjectHandle ThisTriggerHandle = *it;
 
 		const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
 
@@ -2973,6 +2973,9 @@ bool AvHAIMoveComponent::CanAbortCurrentMove()
 	case EAINavMovementFlag::NAV_FLAG_WELD:
 	case EAINavMovementFlag::NAV_FLAG_FLY:
 		return true;
+	case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
+	case EAINavMovementFlag::NAV_FLAG_LADDER:
+		return OwningAIPlayer->IsOnGround();
 	default:
 		return false;
 	}

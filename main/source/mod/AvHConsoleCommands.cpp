@@ -1424,11 +1424,11 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		if (SpectatedPlayer)
 		{
-			AIMGR_SetDebugAIPlayer(theAvHPlayer->edict(), SpectatedPlayer->edict());
+			AIMGR_SetDebugAIPlayer(SpectatedPlayer->edict());
 		}
 		else
 		{
-			AIMGR_SetDebugAIPlayer(theAvHPlayer->edict(), nullptr);
+			AIMGR_SetDebugAIPlayer(nullptr);
 		}
 
 		theSuccess = true;

@@ -120,7 +120,7 @@ vector<AvHPlayer*> AIMGR_GetNonAIPlayersOnTeam(AvHTeamNumber Team);
 void AIMGR_ClearBotData();
 
 AvHAIPlayer* AIMGR_GetDebugAIPlayer();
-void AIMGR_SetDebugAIPlayer(edict_t* SpectatingPlayer, edict_t* AIPlayer);
+void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer);
 
 void AIMGR_ReceiveCommanderRequest(AvHTeamNumber Team, edict_t* Requestor, const char* Request);
 

@@ -238,8 +238,6 @@ void AvHAIPlayer::DroneThink(float DeltaTime)
 	if (!vIsZero(DebugDestination))
 	{
 		EAINavMoveResult MoveResult = MoveTo(DebugDestination);
-		DEBUG_DrawPath();
-		PrintDebugInfo();
 
 		if (MoveResult == EAINavMoveResult::NAV_MOVE_CORE_PATH_COMPLETE)
 		{
