@@ -755,19 +755,15 @@ EAINavArea AIMESH_GetNavAreaAtLocation(const NavAgentProfile* NavProfile, const 
 
 	const dtQueryFilter* m_navFilter = &NavProfile->Filters;
 
-	const Vector TraceHit = UTIL_GetTraceHitLocation(Location + Vector(0.0f, 0.0f, 10.0f), Location - Vector(0.0f, 0.0f, 500.0f));
+	float dtLocation[3] = { 0.0f, 0.0f, 0.0f };
+	UTIL_VecGoldSrcToDetour(Location, dtLocation);
 
-	const Vector PointToProject = (TraceHit != g_vecZero) ? TraceHit : Location;
+	dtPolyRef FoundPoly = 0;
+	float NavNearest[3] = { 0.0f, 0.0f, 0.0f };
 
-	float dtLocation[3];
-	UTIL_VecGoldSrcToDetour(PointToProject, dtLocation);
+	const dtStatus success = FoundMesh->NavQueryRef->findNearestPoly(dtLocation, dtDefaultReachableExtents, m_navFilter, &FoundPoly, NavNearest);
 
-	dtPolyRef FoundPoly;
-	float NavNearest[3];
-
-	const dtStatus success = FoundMesh->NavQueryRef->findNearestPoly(PointToProject, dtDefaultReachableExtents, m_navFilter, &FoundPoly, NavNearest);
-
-	if (dtStatusSucceed(success))
+	if (dtStatusSucceed(success) && FoundPoly > 0)
 	{
 		unsigned char area = 0;
 		FoundMesh->NavMeshRef->getPolyArea(FoundPoly, &area);
@@ -776,58 +772,6 @@ EAINavArea AIMESH_GetNavAreaAtLocation(const NavAgentProfile* NavProfile, const 
 
 	return EAINavArea::NAV_AREA_NULL;
 }
-
-/*Vector AIMESH_AdjustPointAwayFromNavWall(const NavAgentProfile* NavProfile, const Vector& Location, const float MaxDistanceFromWall)
-{
-	if (!NavProfile) { return Location; }
-
-	const NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(NavProfile->MeshIndex);
-
-	if (!FoundMesh) { return Location; }
-
-	const dtQueryFilter* m_navFilter = &NavProfile->Filters;
-
-	float dtLocation[3] = { 0.0f, 0.0f, 0.0f };
-	UTIL_VecGoldSrcToDetour(Location, dtLocation);
-
-	float HitDist = 0.0f;
-	float HitPos[3] = { 0.0f, 0.0f, 0.0f };
-	float HitNorm[3] = { 0.0f, 0.0f, 0.0f };
-	float dtSearchExtents[3] = { 16.0f, 16.0f, 16.0f };
-	float dtNearestPoint[3] = { 0.0f, 0.0f, 0.0f };
-
-	dtPolyRef StartPoly = 0;
-
-	dtStatus FindResult = FoundMesh->NavQueryRef->findNearestPoly(dtLocation, dtSearchExtents, m_navFilter, &StartPoly, dtNearestPoint);
-
-	if (!dtStatusSucceed(FindResult))
-	{
-		return Location;
-	}
-
-	dtStatus Result = FoundMesh->NavQueryRef->findDistanceToWall(StartPoly, dtLocation, MaxDistanceFromWall, m_navFilter, &HitDist, HitPos, HitNorm);
-
-	if (dtStatusSucceed(Result) && HitDist < MaxDistanceFromWall)
-	{
-		const float AdjustDistance = MaxDistanceFromWall - HitDist;
-
-		const Vector HitPosVector = UTIL_VecDetourToGoldSrc(HitPos);
-		const Vector HitNormVector = UTIL_VecDetourToGoldSrc(HitNorm);
-
-		const Vector AdjustLocation = Location + (HitNormVector * AdjustDistance);
-
-		if (AIMESH_QuickTraceNavLine(NavProfile, Location, AdjustLocation, Vector(5.0f, 5.0f, 50.0f)))
-		{
-			return AdjustLocation;
-		}
-		else
-		{
-			return Location;
-		}
-	}
-
-	return Location;
-}*/
 
 Vector AIMESH_AdjustPointAwayFromNavWall(
 	const NavAgentProfile* NavProfile,

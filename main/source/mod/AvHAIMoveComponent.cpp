@@ -309,7 +309,9 @@ bool AvHAIMoveComponent::CheckAndAddRequiredMovementTasks(const AvHAIPath* Path,
 
 		const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef();
 
-		if (!BlockingObject) { continue; }
+		// Sometimes, weldable panels and things get incorrectly flagged as being in the way. If the path does not explicitly require a weld capability, ignore any blocking weldables.
+		// If a weldable is truly in the way, it should have placed NAV_AREA_WELD obstacles or modified impacted off-mesh connections, so the path should acknowledge that.
+		if (!BlockingObject || (!Path->HasRequiredFlag(EAINavMovementFlag::NAV_FLAG_WELD) && BlockingObject->Type == EAIDynamicMapObjectType::TRIGGER_WELD)) { continue; }
 
 		return AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
 	}
@@ -1653,6 +1655,7 @@ bool AvHAIMoveComponent::NewFallMove(AvHAIPath* Path)
 
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
 
+	const NavAgentProfile* NavProfile = OwningAIPlayer->GetNavProfile();
 	const Vector AIPlayerLocation = OwningAIPlayer->GetLocation();
 	const Vector vBotOrientation = vGetNormalized2D(CurrentPathNode->ToLocation - AIPlayerLocation);
 	const Vector vForward = vGetNormalized2D(CurrentPathNode->ToLocation - CurrentPathNode->FromLocation);
@@ -1660,6 +1663,8 @@ bool AvHAIMoveComponent::NewFallMove(AvHAIPath* Path)
 
 	if (!OwningAIPlayer->IsOnGround())
 	{
+		const EAINavArea TargetNavArea = AIMESH_GetNavAreaAtLocation(NavProfile, CurrentPathNode->ToNavMeshLocation);
+		NextFrameMovementInput.bShouldCrouch = (TargetNavArea == EAINavArea::NAV_AREA_CROUCH);
 		NextFrameMovementInput.DesiredMoveDirection = vBotOrientation;
 		return true;
 	}
@@ -1695,6 +1700,7 @@ bool AvHAIMoveComponent::NewJumpMove(AvHAIPath* Path)
 		return true;
 	}
 
+	const NavAgentProfile* NavProfile = OwningAIPlayer->GetNavProfile();
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
 	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
 	edict_t* Edict = OwningAIPlayer->Edict;
@@ -1712,20 +1718,18 @@ bool AvHAIMoveComponent::NewJumpMove(AvHAIPath* Path)
 	NextFrameMovementInput.DesiredMoveDirection = vForward;
 
 	// Yes, this is cheating
-	if (OwningAIPlayer->IsOnGround())
-	{
-		float MoveSpeed = vSize2D(OwningAIPlayer->GetVelocity());
-		Vector NewVelocity = vForward * fmaxf(MoveSpeed, OwningAIPlayer->GetDesiredMovementSpeed(false));
-		NewVelocity.z = CurrentVelocity.z;
 
-		NextFrameMovementInput.VelocityOverride = NewVelocity;
-	}
+	const float MoveSpeed = fmaxf(vSize2D(OwningAIPlayer->GetVelocity()), 100.0f);
+	Vector NewVelocity = vForward * fmaxf(MoveSpeed, OwningAIPlayer->GetDesiredMovementSpeed(false));
+	NewVelocity.z = CurrentVelocity.z;
+
+	NextFrameMovementInput.VelocityOverride = NewVelocity;
 
 	OwningAIPlayer->Jump(true);
 
 	if (!OwningAIPlayer->CanCrouch()) { return true; }
 
-	if (NextPathNode && NextPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
+	if (AIMESH_GetNavAreaAtLocation(NavProfile, CurrentPathNode->ToNavMeshLocation) == EAINavArea::NAV_AREA_CROUCH)
 	{
 		NextFrameMovementInput.bShouldCrouch = true;
 		return true;
