@@ -1084,8 +1084,6 @@ bool AINAV_IsOffFallNode(const NavAgentProfile* NavProfile, const edict_t* AIPla
 
 	if (!IsPlayerOnGround(AIPlayer)) { return false; }
 
-	Vector NearestPointOnLine = vClosestPointOnLine2D(PathNode->FromLocation, PathNode->ToLocation, AIPlayer->v.origin);
-
 	const Vector FloorPosition = UTIL_GetFloorUnderEntity(AIPlayer);
 
 	if (!AINAV_IsPointDirectlyReachable(NavProfile, FloorPosition, PathNode->FromLocation)
@@ -1190,11 +1188,13 @@ bool AINAV_CheckMapObjectForMovementTasks(const NavAgentProfile* NavProfile, con
 
 	if (!ImpactingObjectRef) { return false; }
 
+	if (ImpactedPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
+	{
+		return AINAV_CheckPlatformForMovementTasks(NavProfile, ImpactedPathNode, ImpactingObject, NewMoveTask);
+	}
+
 	switch (ImpactingObjectRef->Type)
 	{
-		case EAIDynamicMapObjectType::MAPOBJECT_PLATFORM:
-		case EAIDynamicMapObjectType::MAPOBJECT_TRAIN:
-			return AINAV_CheckPlatformForMovementTasks(NavProfile, ImpactedPathNode, ImpactingObject, NewMoveTask);
 		case EAIDynamicMapObjectType::TRIGGER_BREAK:
 		case EAIDynamicMapObjectType::TRIGGER_SHOOT:
 			return AINAV_AddBreakMovementTask(NavProfile, ImpactedPathNode->FromLocation, ImpactingObject, ImpactingObject, NewMoveTask, ImpactedPathNode);
@@ -1240,7 +1240,10 @@ bool AINAV_CheckPlatformForMovementTasks(const NavAgentProfile* NavProfile, cons
 	{
 		TriggerHandle = AIMAP_GetTriggerReachableFromPlatform(PlatformRefHandle, ImpactedPathNode->FromLocation.z + 32.0f);
 
-		if (TriggerHandle.IsValid()) { return false; }
+		if (TriggerHandle.IsValid())
+		{
+			return false;
+		}
 	}
 
 	if (!TriggerHandle.IsValid())

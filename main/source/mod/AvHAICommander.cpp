@@ -22,7 +22,7 @@ AvHAIBuildableStructure* AICOMM_DeployStructure(AvHAIPlayer* pBot, const EAIStru
 	// Don't allow the commander to place a structure somewhere unreachable to marines
 	if (!AINAV_IsPointReachable(&WelderProfile, AITAC_GetTeamStartingLocation(pBot->Player->GetTeam()), Location, max_player_use_reach))
 	{
-		return false;
+		return nullptr;
 	}
 
 	AvHMessageID StructureID = UTIL_StructureTypeToImpulseCommand(StructureToDeploy);

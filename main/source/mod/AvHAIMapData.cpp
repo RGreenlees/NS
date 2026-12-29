@@ -1156,44 +1156,7 @@ DynamicMapObjectHandle AIMAP_GetBestTriggerForObject_Internal(const NavAgentProf
 
 		if (!AINAV_IsPointReachable(NavProfile, FromLoc, TriggerLocation, MaxDist)) { continue; }
 
-		if (ObjectToActivate->Type != EAIDynamicMapObjectType::MAPOBJECT_PLATFORM)
-		{
-			if (AIMAP_IsPathBlockedByObject(NavProfile, FromLoc, TriggerLocation, ObjectToActivate)) { continue; }
-		}
-		else
-		{
-			AvHAIPath CheckPath;
-
-			const bool bFoundPath = AINAV_FindPathClosestToPoint(NavProfile, FromLoc, TriggerLocation, &CheckPath, MaxDist);
-
-			if (!bFoundPath) { continue; }
-
-			bool bOtherSideOfLift = false;
-
-			for (int32 i = 0; i < CheckPath.GetPathSize(); i++)
-			{
-				const AvHAIPathNode* ThisPathNode = CheckPath.GetNodeAtIndex(i);
-
-				if (!ThisPathNode || !ThisPathNode->IsValidMove()) { break; }
-
-				if (ThisPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
-				{
-					const DynamicMapObjectHandle PlatformHandle = AIMAP_GetClosestPlatformToPoints(NavProfile, ThisPathNode->FromLocation, ThisPathNode->ToLocation);
-
-					const DynamicMapObject* Platform = PlatformHandle.GetObjectRef();
-
-					if (!Platform) { continue; }
-
-					if (Platform == ObjectToActivate)
-					{
-						bOtherSideOfLift = true;
-						break;
-					}
-				}
-			}
-
-			if (bOtherSideOfLift) { continue; }
-		}
+		if (AIMAP_IsPathBlockedByObject(NavProfile, FromLoc, TriggerLocation, ObjectToActivate)) { continue; }
 
 		const float ThisDist = vDist3DSq(FromLoc, TriggerLocation);
 
@@ -1679,6 +1642,8 @@ void AIMAP_SetTrainStartPoints()
 
 bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector StartLoc, const Vector EndLoc, const DynamicMapObject* SearchObject)
 {
+	if (!SearchObject || !SearchObject->IsValid()) { return false; }
+
 	if (UTIL_IsPointInSwimArea(StartLoc) && UTIL_IsPointInSwimArea(EndLoc))
 	{
 		if (UTIL_QuickHullTrace(nullptr, StartLoc, EndLoc))
@@ -1724,12 +1689,9 @@ bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector
 		{
 			DynamicMapObjectHandle RetrievedHandle = AIMAP_GetDynamicObjectByEdict(ThisPathNode->MovementObject);
 
-			if (RetrievedHandle.IsValid())
-			{
-				const DynamicMapObject* FoundObject = RetrievedHandle.GetObjectRef();
+			const DynamicMapObject* FoundObject = RetrievedHandle.GetObjectRef();
 
-				if (FoundObject == SearchObject) { return true; }
-			}
+			if (FoundObject && FoundObject == SearchObject) { return true; }
 		}
 
 		if (AIMAP_GetObjectBlockingPathPoint(ThisPathNode->FromLocation, ThisPathNode->ToLocation, ThisPathNode->MovementFlag, SearchObject, nullptr) != nullptr)
@@ -1769,7 +1731,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (!ThisObject) { continue; }
 
-				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
@@ -1793,7 +1755,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (!ThisObject) { continue; }
 
-				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
@@ -1822,7 +1784,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (!ThisObject) { continue; }
 
-				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
@@ -1846,7 +1808,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (!ThisObject) { continue; }
 
-				if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 				{
@@ -1874,7 +1836,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 			if (!ThisObject) { continue; }
 
-			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
@@ -2058,7 +2020,7 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
 
-			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict)) { continue; }
+			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
 			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
@@ -2076,9 +2038,11 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_JUMP))
 	{
-		const Vector MidLoc = (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL) || FromLoc.z > ToLoc.z)
-			? Vector(ToLoc.x, ToLoc.y, FromLoc.z)
-			: Vector(FromLoc.x, FromLoc.y, ToLoc.z);
+		Vector MidLoc1 = FromLoc + ((ToLoc - FromLoc) * 0.33f);
+		MidLoc1.z = FromLoc.z;
+
+		Vector MidLoc2 = FromLoc + ((ToLoc - FromLoc) * 0.66f);
+		MidLoc2.z = ToLoc.z;
 
 		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
 		{
@@ -2088,14 +2052,23 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
 
-			if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject == IgnoreObject)) { continue; }
+			if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, MidLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			UTIL_DrawLine(INDEXENT(1), FromLoc, MidLoc1, 5.0f);
+			UTIL_DrawLine(INDEXENT(1), MidLoc1, MidLoc2, 5.0f);
+			UTIL_DrawLine(INDEXENT(1), MidLoc2, ToLoc, 5.0f);
+
+			if (vBoxIntersectsAABB(FromLoc, MidLoc1, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
 
-			if (vBoxIntersectsAABB(MidLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (vBoxIntersectsAABB(MidLoc1, MidLoc2, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			{
+				return ThisObjectHandle;
+			}
+
+			if (vBoxIntersectsAABB(MidLoc2, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 			{
 				return ThisObjectHandle;
 			}
@@ -2136,7 +2109,7 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 
 		if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
 
-		if (ThisObject->Type == EAIDynamicMapObjectType::MAPOBJECT_PLATFORM || (IgnoreObject && ThisObject == IgnoreObject)) { continue; }
+		if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
 
 		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
 		{

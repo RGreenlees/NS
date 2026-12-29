@@ -313,7 +313,27 @@ bool AvHAIMoveComponent::CheckAndAddRequiredMovementTasks(const AvHAIPath* Path,
 		// If a weldable is truly in the way, it should have placed NAV_AREA_WELD obstacles or modified impacted off-mesh connections, so the path should acknowledge that.
 		if (!BlockingObject || (!Path->HasRequiredFlag(EAINavMovementFlag::NAV_FLAG_WELD) && BlockingObject->Type == EAIDynamicMapObjectType::TRIGGER_WELD)) { continue; }
 
-		return AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
+		if (BlockingObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { continue; }
+
+		const bool bHasTask = AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
+
+		if (!bHasTask)
+		{
+			for (auto TriggerIt = BlockingObject->Triggers.begin(); TriggerIt != BlockingObject->Triggers.end(); TriggerIt++)
+			{
+				const DynamicMapObjectHandle& ThisTriggerHandle = *TriggerIt;
+
+				const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
+
+				if (ThisTrigger && ThisTrigger->IsValid() && ThisTrigger->bIsActive && ThisTrigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE)
+				{
+					AIMAP_ForceActivateTrigger(OwningAIPlayer, ThisTrigger);
+					break;
+				}
+			}
+		}
+
+		return bHasTask;
 	}
 
 	return false;
@@ -3836,17 +3856,17 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 
 	edict_t* Edict = OwningAIPlayer->Edict;
 
+	const DynamicMapObjectHandle TriggerHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TaskTarget);
+	const DynamicMapObject* Trigger = TriggerHandle.GetObjectRef();
+
+	const DynamicMapObjectHandle TriggerTargetHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TriggerToActivate);
+	const DynamicMapObject* TriggerTarget = TriggerTargetHandle.GetObjectRef();
+
+	const bool bTriggerIsIdle = Trigger && Trigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
+	const bool bTargetIsIdle = TriggerTarget && TriggerTarget->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
+
 	if (IsPlayerInUseRange(Edict, MoveTask->TaskTarget))
 	{
-		const DynamicMapObjectHandle TriggerHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TaskTarget);
-		const DynamicMapObjectHandle TriggerTargetHandle = AIMAP_GetDynamicObjectByEdict(MoveTask->TriggerToActivate);
-
-		const DynamicMapObject* Trigger = TriggerHandle.GetObjectRef();
-		const DynamicMapObject* TriggerTarget = TriggerTargetHandle.GetObjectRef();
-
-		const bool bTriggerIsIdle = Trigger && Trigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
-		const bool bTargetIsIdle = TriggerTarget && TriggerTarget->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE;
-
 		if (!bTriggerIsIdle || !bTargetIsIdle)
 		{
 			OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
@@ -3870,11 +3890,26 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 
 		if (!bSuccess)
 		{
+			if (bTriggerIsIdle && bTargetIsIdle)
+			{
+				AIMAP_ForceActivateTrigger(OwningAIPlayer, Trigger);
+			}
+
 			return EAINavMoveResult::NAV_MOVE_NOPATH;
 		}
 	}
 
-	return FollowPath(&MoveTask->TaskPath);
+	EAINavMoveResult MoveResult = FollowPath(&MoveTask->TaskPath);
+
+	if (MoveResult == EAINavMoveResult::NAV_MOVE_NOPATH)
+	{
+		if (bTriggerIsIdle && bTargetIsIdle)
+		{
+			AIMAP_ForceActivateTrigger(OwningAIPlayer, Trigger);
+		}
+	}
+
+	return MoveResult;
 }
 
 bool AvHAIMoveComponent::IsMovementTaskComplete(const AvHAIMoveTask* Task)
