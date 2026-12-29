@@ -346,17 +346,19 @@ bool AIMAP_PopulateDynamicPlatObject(edict_t* PlatObject)
 	NewObject.Delay = PlatRef->m_flDelay;
 	NewObject.Type = EAIDynamicMapObjectType::MAPOBJECT_PLATFORM;
 
-	const bool bZeroOrigin = vIsZero(PlatRef->m_vecPosition1);
+	// The plat's top and bottom positions are entity origins, whereas our stop locations are the centre of the plat at each stop. We also can't assume
+	// the plat is currently at the top, since those without a targetname spawn at the bottom. Measure both stops relative to where it is right now
+	const Vector PlatformOrigin = PlatObject->v.origin;
 
 	DynamicMapObjectStop FirstStop;
-	FirstStop.StopLocation = (bZeroOrigin) ? PlatformCentre : PlatRef->m_vecPosition1;
+	FirstStop.StopLocation = PlatformCentre + (PlatRef->m_vecPosition1 - PlatformOrigin);
 	FirstStop.WaitTime = 0.0f;
 	FirstStop.bWaitForRetrigger = true;
 
 	NewObject.StopPoints.push_back(FirstStop);
 
 	DynamicMapObjectStop SecondStop;
-	SecondStop.StopLocation = (bZeroOrigin) ? PlatformCentre + PlatRef->m_vecPosition2 : PlatRef->m_vecPosition2;
+	SecondStop.StopLocation = PlatformCentre + (PlatRef->m_vecPosition2 - PlatformOrigin);
 	SecondStop.WaitTime = 3.0f;
 	SecondStop.bWaitForRetrigger = (NewObject.Edict->v.spawnflags & SF_PLAT_TRIGGER_ONLY);
 
@@ -810,27 +812,25 @@ void AIMAP_UpdateDynamicPlatformObject(DynamicMapObject* PlatformObject)
 
 	if (PlatCurrentState == TS_GOING_UP || PlatCurrentState == TS_GOING_DOWN)
 	{
-		if (PlatformObject->State != EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		// Do this every time rather than only when we start moving, since we can reverse direction part-way (e.g. if a player is in the way)
+		if (const CBaseToggle* BaseToggle = dynamic_cast<CBaseToggle*>(PlatformObject->ObjectRef))
 		{
-			CBaseToggle* BaseToggle = dynamic_cast<CBaseToggle*>(PlatformObject->ObjectRef);
+			// Final destination is an entity origin, so convert it to the object's centre to match our stop locations
+			const Vector FinalDestination = UTIL_GetCentreOfEntity(PlatformObject->Edict) + (BaseToggle->m_vecFinalDest - PlatformObject->Edict->v.origin);
 
-			if (BaseToggle)
+			for (int32 StopIndex = 0; StopIndex < PlatformObject->StopPoints.size(); StopIndex++)
 			{
-				const Vector FinalDestination = BaseToggle->m_vecFinalDest;
+				const DynamicMapObjectStop* StopPoint = &PlatformObject->StopPoints[StopIndex];
 
-				for (int32 StopIndex = 0; StopIndex < PlatformObject->StopPoints.size(); StopIndex++)
+				if (vEquals(StopPoint->StopLocation, FinalDestination, 5.0f))
 				{
-					const DynamicMapObjectStop* StopPoint = &PlatformObject->StopPoints[StopIndex];
-
-					if (vEquals(StopPoint->StopLocation, FinalDestination, 5.0f))
-					{
-						PlatformObject->NextStopIndex = StopIndex;
-						break;
-					}
+					PlatformObject->NextStopIndex = StopIndex;
+					break;
 				}
 			}
-			PlatformObject->CurrentStop = nullptr;
 		}
+
+		PlatformObject->CurrentStop = nullptr;
 
 		AIMAP_SetDynamicObjectStatus(PlatformObject, EAIDynamicMapObjectState::OBJECTSTATE_MOVING);
 		return;
@@ -958,28 +958,25 @@ void AIMAP_UpdateDynamicDoorObject(DynamicMapObject* DoorObject)
 
 	if (DoorCurrentState == TS_GOING_UP || DoorCurrentState == TS_GOING_DOWN)
 	{
-		if (DoorObject->State != EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		// Do this every time rather than only when we start moving, since we can reverse direction part-way (e.g. if a player is in the way)
+		if (const CBaseToggle* BaseToggle = dynamic_cast<CBaseToggle*>(DoorObject->ObjectRef))
 		{
-			CBaseToggle* BaseToggle = dynamic_cast<CBaseToggle*>(DoorObject->ObjectRef);
+			// Final destination is an entity origin, so convert it to the object's centre to match our stop locations
+			const Vector FinalDestination = UTIL_GetCentreOfEntity(DoorObject->Edict) + (BaseToggle->m_vecFinalDest - DoorObject->Edict->v.origin);
 
-			if (BaseToggle)
+			for (int32 StopIndex = 0; StopIndex < DoorObject->StopPoints.size(); StopIndex++)
 			{
-				const Vector FinalDestination = BaseToggle->m_vecFinalDest;
+				const DynamicMapObjectStop* StopPoint = &DoorObject->StopPoints[StopIndex];
 
-				for (int32 StopIndex = 0; StopIndex < DoorObject->StopPoints.size(); StopIndex++)
+				if (vEquals(StopPoint->StopLocation, FinalDestination, 5.0f))
 				{
-					const DynamicMapObjectStop* StopPoint = &DoorObject->StopPoints[StopIndex];
-
-					if (vEquals(StopPoint->StopLocation, FinalDestination, 5.0f))
-					{
-						DoorObject->NextStopIndex = StopIndex;
-						break;
-					}
+					DoorObject->NextStopIndex = StopIndex;
+					break;
 				}
 			}
-
-			DoorObject->CurrentStop = nullptr;
 		}
+
+		DoorObject->CurrentStop = nullptr;
 
 		AIMAP_SetDynamicObjectStatus(DoorObject, EAIDynamicMapObjectState::OBJECTSTATE_MOVING);
 		return;
@@ -1640,6 +1637,132 @@ void AIMAP_SetTrainStartPoints()
 	}
 }
 
+bool AIMAP_DoesObjectBlockMove(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& MoveStart, const Vector& MoveEnd)
+{
+	if (!Object || !Object->IsValid()) { return false; }
+
+	// Shift the move rather than the object itself, so we can test the object at any of its stop points
+	const Vector Offset = ObjectLocation - UTIL_GetCentreOfEntity(Object->Edict);
+
+	// Trace against the object's actual brushes, since the bounding box also covers any empty space (e.g. inside a lift with railings, or around an open rotating door)
+	TraceResult Hit;
+	UTIL_TraceModel(MoveStart - Offset, MoveEnd - Offset, point_hull, Object->Edict, &Hit);
+
+	// If the move starts inside the object then the bot will really be standing on it (e.g. a lowered lift covering the nav mesh), so it isn't in the way
+	return !Hit.fStartSolid && Hit.flFraction < 1.0f;
+}
+
+bool AIMAP_DoesObjectBlockFall(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FallStart, const Vector& FallEnd)
+{
+	if (!Object || !Object->IsValid()) { return false; }
+
+	const Vector Offset = ObjectLocation - UTIL_GetCentreOfEntity(Object->Edict);
+
+	// Raise the start point slightly so we don't scrape along the floor (or the top of the lift we're standing on)
+	const Vector Start = FallStart + Vector(0.0f, 0.0f, 5.0f);
+
+	// Quick early exit: the object is nowhere near the fall, so don't bother with the more expensive traces below
+	const Vector FallMin = Vector(fminf(Start.x, FallEnd.x), fminf(Start.y, FallEnd.y), fminf(Start.z, FallEnd.z)) - Vector(16.0f, 16.0f, 36.0f);
+	const Vector FallMax = Vector(fmaxf(Start.x, FallEnd.x), fmaxf(Start.y, FallEnd.y), fmaxf(Start.z, FallEnd.z)) + Vector(16.0f, 16.0f, 36.0f);
+
+	if (!vBBOverlaps(FallMin, FallMax, Object->Edict->v.absmin + Offset, Object->Edict->v.absmax + Offset)) { return false; }
+
+	// See how far we can go before the map itself stops us. Ignore the object, as we test that separately
+	TraceResult Hit;
+	UTIL_TraceHull(Start, Vector(FallEnd.x, FallEnd.y, Start.z), ignore_monsters, head_hull, Object->Edict, &Hit);
+
+	const Vector MoveDir = vGetNormalized2D(FallEnd - FallStart);
+	const float MaxDist = vDist2D(Start, Hit.vecEndPos);
+
+	// Anything we can land on within jump height of the end point is as good as reaching it (e.g. a lift which is already at the bottom)
+	const float DropEndZ = fminf(Start.z, FallEnd.z + max_ai_jump_height);
+
+	bool bObjectBlocksFall = false;
+
+	// Look for anywhere along the way that we can drop down. If there is nowhere, and the object is at least partly to blame, then it's in the way
+	for (float Dist = 0.0f; Dist <= MaxDist; Dist += 4.0f)
+	{
+		const Vector DropStart = Start + (MoveDir * Dist);
+		const Vector DropEnd = Vector(DropStart.x, DropStart.y, DropEndZ);
+
+		// We can't get past the object to reach this point, or any point after it
+		if (AIMAP_DoesObjectBlockMove(Object, ObjectLocation, Start, DropStart)) { return true; }
+
+		// The map is in the way, so we couldn't drop down here even if the object wasn't there
+		UTIL_TraceHull(DropStart, DropEnd, ignore_monsters, head_hull, Object->Edict, &Hit);
+
+		if (Hit.fStartSolid || Hit.flFraction < 1.0f) { continue; }
+
+		UTIL_TraceModel(DropStart - Offset, DropEnd - Offset, head_hull, Object->Edict, &Hit);
+
+		const bool bBlocksDrop = (Hit.fStartSolid || Hit.flFraction < 1.0f);
+
+		// We can drop down here, and the object isn't between where we land and where we want to go
+		if (!bBlocksDrop && !AIMAP_DoesObjectBlockMove(Object, ObjectLocation, Vector(DropStart.x, DropStart.y, FallEnd.z), FallEnd)) { return false; }
+
+		bObjectBlocksFall = true;
+	}
+
+	return bObjectBlocksFall;
+}
+
+bool AIMAP_DoesObjectBlockClimb(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& ClimbStart, const Vector& ClimbEnd, float ClimbHeight, bool bAlreadyClimbing)
+{
+	if (!Object || !Object->IsValid()) { return false; }
+
+	const Vector Offset = ObjectLocation - UTIL_GetCentreOfEntity(Object->Edict);
+
+	const bool bClimbingUp = (ClimbEnd.z > ClimbStart.z);
+
+	const Vector Bottom = (bClimbingUp) ? ClimbStart : ClimbEnd;
+
+	// Start from the height we need to climb to, which might be higher than the end point if there is a railing. Raise it slightly so we don't scrape the ledge
+	Vector Top = (bClimbingUp) ? ClimbEnd : ClimbStart;
+	Top.z = fmaxf(Top.z, ClimbHeight) + 5.0f;
+
+	// Quick early exit: the object is nowhere near the climb, so don't bother with the more expensive traces below
+	const Vector ClimbMin = Vector(fminf(Top.x, Bottom.x), fminf(Top.y, Bottom.y), Bottom.z) - Vector(16.0f, 16.0f, 36.0f);
+	const Vector ClimbMax = Vector(fmaxf(Top.x, Bottom.x), fmaxf(Top.y, Bottom.y), Top.z) + Vector(16.0f, 16.0f, 36.0f);
+
+	if (!vBBOverlaps(ClimbMin, ClimbMax, Object->Edict->v.absmin + Offset, Object->Edict->v.absmax + Offset)) { return false; }
+
+	// See how far out from the ledge we can go before the map itself stops us. Ignore the object, as we test that separately
+	TraceResult Hit;
+	UTIL_TraceHull(Top, Vector(Bottom.x, Bottom.y, Top.z), ignore_monsters, head_hull, Object->Edict, &Hit);
+
+	const Vector MoveDir = vGetNormalized2D(Bottom - Top);
+	const float MaxDist = vDist2D(Top, Hit.vecEndPos);
+
+	// Anything we'd be standing on within jump height of the bottom isn't in the way (e.g. a lift which is already at the bottom). Doesn't apply if we're already on the wall
+	const float ColumnBottomZ = (bAlreadyClimbing) ? Bottom.z : fminf(Top.z, Bottom.z + max_ai_jump_height);
+
+	// Unlike a fall, where any clear spot will do, we have to climb the wall right by the ledge. That means only the first gap we find matters
+	for (float Dist = 0.0f; Dist <= MaxDist; Dist += 4.0f)
+	{
+		const Vector ColumnTop = Top + (MoveDir * Dist);
+		const Vector ColumnBottom = Vector(ColumnTop.x, ColumnTop.y, ColumnBottomZ);
+
+		// The map is in the way, so this isn't where we climb
+		UTIL_TraceHull(ColumnTop, ColumnBottom, ignore_monsters, head_hull, Object->Edict, &Hit);
+
+		if (Hit.fStartSolid || Hit.flFraction < 1.0f) { continue; }
+
+		UTIL_TraceModel(ColumnTop - Offset, ColumnBottom - Offset, head_hull, Object->Edict, &Hit);
+
+		if (Hit.fStartSolid || Hit.flFraction < 1.0f) { return true; }
+
+		// The climb itself is clear, so check we can also get to it and get off it again
+		return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, Vector(ColumnTop.x, ColumnTop.y, Bottom.z), Bottom)
+			|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, ColumnTop, Top);
+	}
+
+	// Couldn't find a straight way up (e.g. a very tight shaft, or an awkward climb), so fall back to testing straight up and across
+	const Vector MidPoint = Vector(Bottom.x, Bottom.y, Top.z);
+
+	return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, Bottom, MidPoint)
+		|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, MidPoint, Top);
+}
+
 bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector StartLoc, const Vector EndLoc, const DynamicMapObject* SearchObject)
 {
 	if (!SearchObject || !SearchObject->IsValid()) { return false; }
@@ -1648,7 +1771,7 @@ bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector
 	{
 		if (UTIL_QuickHullTrace(nullptr, StartLoc, EndLoc))
 		{
-			return vLineIntersectsAABB(StartLoc, EndLoc, SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax);
+			return AIMAP_DoesObjectBlockMove(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), StartLoc, EndLoc);
 		}
 	}
 
@@ -1694,7 +1817,7 @@ bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector
 			if (FoundObject && FoundObject == SearchObject) { return true; }
 		}
 
-		if (AIMAP_GetObjectBlockingPathPoint(ThisPathNode->FromLocation, ThisPathNode->ToLocation, ThisPathNode->MovementFlag, SearchObject, nullptr) != nullptr)
+		if (AIMAP_GetObjectBlockingPathPoint(ThisPathNode->FromLocation, ThisPathNode->ToLocation, ThisPathNode->MovementFlag, ThisPathNode->RequiredClimbZ, SearchObject, nullptr) != nullptr)
 		{
 			return true;
 		}
@@ -1703,7 +1826,7 @@ bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector
 	return false;
 }
 
-const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocation, const Vector ToLocation, const EAINavMovementFlag MovementFlag, const DynamicMapObject* SearchObject, const DynamicMapObject* IgnoreObject)
+const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocation, const Vector ToLocation, const EAINavMovementFlag MovementFlag, const float ClimbHeight, const DynamicMapObject* SearchObject, const DynamicMapObject* IgnoreObject)
 {
 	if (IsFlagTeleportType(MovementFlag)) { return nullptr; }
 
@@ -1718,7 +1841,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (AIMAP_DoesObjectBlockMove(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), FromLoc, TargetLoc))
 			{
 				return SearchObject;
 			}
@@ -1733,7 +1856,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
-				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (AIMAP_DoesObjectBlockMove(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), FromLoc, TargetLoc))
 				{
 					return ThisObject;
 				}
@@ -1742,7 +1865,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+			if (AIMAP_DoesObjectBlockMove(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), TargetLoc, ToLoc))
 			{
 				return SearchObject;
 			}
@@ -1757,7 +1880,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
-				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+				if (AIMAP_DoesObjectBlockMove(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), TargetLoc, ToLoc))
 				{
 					return ThisObject;
 				}
@@ -1765,65 +1888,58 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 		}
 
 	}
-	else if (EnumHasAnyFlags(MovementFlag, EAINavMovementFlag::NAV_FLAG_FALL))
+	else if (EnumHasAnyFlags(MovementFlag, EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
 	{
-		Vector TargetLoc = Vector(ToLoc.x, ToLoc.y, FromLoc.z);
-
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
-			{
-				return SearchObject;
-			}
+			return (AIMAP_DoesObjectBlockClimb(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), FromLoc, ToLoc, ClimbHeight)) ? SearchObject : nullptr;
 		}
-		else
+
+		for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end(); it++)
 		{
-			for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end(); it++)
+			const DynamicMapObject* ThisObject = &it->second;
+
+			if (!ThisObject) { continue; }
+
+			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
+
+			if (AIMAP_DoesObjectBlockClimb(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), FromLoc, ToLoc, ClimbHeight))
 			{
-				const DynamicMapObject* ThisObject = &it->second;
-
-				if (!ThisObject) { continue; }
-
-				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
-
-				if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-				{
-					return ThisObject;
-				}
+				return ThisObject;
 			}
 		}
 
+		return nullptr;
+	}
+	else if (EnumHasAnyFlags(MovementFlag, EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_FATALFALL))
+	{
 		if (SearchObject != nullptr)
 		{
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
-			{
-				return SearchObject;
-			}
+			return (AIMAP_DoesObjectBlockFall(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), FromLoc, ToLoc)) ? SearchObject : nullptr;
 		}
-		else
+
+		for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end(); it++)
 		{
-			for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end(); it++)
+			const DynamicMapObject* ThisObject = &it->second;
+
+			if (!ThisObject) { continue; }
+
+			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
+
+			if (AIMAP_DoesObjectBlockFall(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), FromLoc, ToLoc))
 			{
-				const DynamicMapObject* ThisObject = &it->second;
-
-				if (!ThisObject) { continue; }
-
-				if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
-
-				if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-				{
-					return ThisObject;
-				}
+				return ThisObject;
 			}
 		}
 
+		return nullptr;
 	}
 
 	Vector TargetLoc = ToLoc + Vector(0.0f, 0.0f, 10.0f);
 
 	if (SearchObject != nullptr)
 	{
-		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), SearchObject->Edict->v.absmin, SearchObject->Edict->v.absmax))
+		if (AIMAP_DoesObjectBlockMove(SearchObject, UTIL_GetCentreOfEntity(SearchObject->Edict), FromLoc, TargetLoc))
 		{
 			return SearchObject;
 		}
@@ -1838,7 +1954,7 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
 
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+			if (AIMAP_DoesObjectBlockMove(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), FromLoc, TargetLoc))
 			{
 				return ThisObject;
 			}
@@ -1995,48 +2111,33 @@ DynamicMapObjectHandle AIMAP_GetClosestPlatformToPoints(const NavAgentProfile* N
 	return Result;
 }
 
-DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* PathNode, const DynamicMapObjectHandle& IgnoreObjectHandle)
+bool AIMAP_DoesObjectBlockPathPoint(const DynamicMapObject* Object, const Vector& ObjectLocation, const AvHAIPathNode* PathNode)
 {
-	DynamicMapObjectHandle NullHandle = DynamicMapObjectHandle();
+	if (!Object || !Object->IsValid()) { return false; }
+	if (!PathNode || !PathNode->IsValidMove() || PathNode->IsTeleportMove()) { return false; }
 
-	if (!PathNode || !PathNode->IsValidMove() || PathNode->IsTeleportMove()) { return NullHandle; }
+	const Vector FromLoc = PathNode->FromLocation;
+	const Vector ToLoc = PathNode->ToLocation;
 
-	Vector FromLoc = PathNode->FromLocation;
-	Vector ToLoc = PathNode->ToLocation;
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
+	{
+		return AIMAP_DoesObjectBlockClimb(Object, ObjectLocation, FromLoc, ToLoc, PathNode->RequiredClimbZ);
+	}
 
-	TraceResult doorHit;
-
-	const DynamicMapObject* IgnoreObject = IgnoreObjectHandle.GetObjectRef();
-
-	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_LADDER | EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_LADDER))
 	{
 		const Vector TargetLoc = (ToLoc.z > FromLoc.z) ? Vector(FromLoc.x, FromLoc.y, ToLoc.z) : Vector(ToLoc.x, ToLoc.y, FromLoc.z);
 
-		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
-		{
-			const DynamicMapObjectHandle ThisObjectHandle = *it;
-
-			const DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef();
-
-			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
-
-			if (IgnoreObject && ThisObject->Edict == IgnoreObject->Edict) { continue; }
-
-			if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-
-			if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-		}
-
-		return NullHandle;
+		return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, FromLoc, TargetLoc)
+			|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, TargetLoc, ToLoc);
 	}
 
-	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_JUMP))
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_FATALFALL))
+	{
+		return AIMAP_DoesObjectBlockFall(Object, ObjectLocation, FromLoc, ToLoc);
+	}
+
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_JUMP))
 	{
 		Vector MidLoc1 = FromLoc + ((ToLoc - FromLoc) * 0.33f);
 		MidLoc1.z = FromLoc.z;
@@ -2044,85 +2145,137 @@ DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* Pa
 		Vector MidLoc2 = FromLoc + ((ToLoc - FromLoc) * 0.66f);
 		MidLoc2.z = ToLoc.z;
 
-		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
-		{
-			const DynamicMapObjectHandle ThisObjectHandle = *it;
-
-			const DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef();
-
-			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
-
-			if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
-
-			UTIL_DrawLine(INDEXENT(1), FromLoc, MidLoc1, 5.0f);
-			UTIL_DrawLine(INDEXENT(1), MidLoc1, MidLoc2, 5.0f);
-			UTIL_DrawLine(INDEXENT(1), MidLoc2, ToLoc, 5.0f);
-
-			if (vBoxIntersectsAABB(FromLoc, MidLoc1, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-
-			if (vBoxIntersectsAABB(MidLoc1, MidLoc2, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-
-			if (vBoxIntersectsAABB(MidLoc2, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-		}
-
-		return NullHandle;
+		return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, FromLoc, MidLoc1)
+			|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, MidLoc1, MidLoc2)
+			|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, MidLoc2, ToLoc);
 	}
 
 	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM))
 	{
-		for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
-		{
-			const DynamicMapObjectHandle ThisObjectHandle = *it;
-
-			const DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef();
-
-			if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
-
-			if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
-
-			if (vBoxIntersectsAABB(FromLoc, ToLoc, Vector(8.0f, 8.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-			{
-				return ThisObjectHandle;
-			}
-		}
-
-		return NullHandle;
+		return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, FromLoc, ToLoc);
 	}
 
 	Vector TargetLoc = FromLoc + (ToLoc - FromLoc) * 0.5f;
 	TargetLoc.z = fmaxf(FromLoc.z, ToLoc.z);
 
+	return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, FromLoc, TargetLoc)
+		|| AIMAP_DoesObjectBlockMove(Object, ObjectLocation, TargetLoc, ToLoc);
+}
+
+bool AIMAP_WillNextStopClearPathPoint(const DynamicMapObject* Object, const AvHAIPathNode* PathNode)
+{
+	if (!Object || !Object->IsValid()) { return false; }
+
+	// Not something which moves between stops (e.g. breakable or weldable), so activating it will get rid of it instead
+	if (!Object->IsRideablePlatformType()) { return true; }
+
+	const DynamicMapObjectStop* NextStop = Object->GetNextStop();
+	const DynamicMapObjectStop* PreviousStop = Object->GetPreviousStop();
+
+	if (!NextStop || !PreviousStop) { return true; }
+
+	// Rotating doors turn on the spot, so we can't tell from the stop location if they will be out of the way. Assume they will be
+	if (vEquals(NextStop->StopLocation, PreviousStop->StopLocation, 5.0f)) { return true; }
+
+	return !AIMAP_DoesObjectBlockPathPoint(Object, NextStop->StopLocation, PathNode);
+}
+
+bool AIMAP_HasPlayerPassedObject(const edict_t* Player, const DynamicMapObject* Object, const AvHAIPathNode* PathNode)
+{
+	if (FNullEnt(Player) || !Object || !Object->IsValid() || !PathNode || !PathNode->IsValidMove()) { return false; }
+
+	// Haven't set off yet, or have landed on something
+	if (Player->v.flags & FL_ONGROUND) { return false; }
+
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
+	{
+		return Object->Edict->v.absmax.z <= Player->v.origin.z;
+	}
+
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_FATALFALL))
+	{
+		return Object->Edict->v.absmin.z >= Player->v.origin.z;
+	}
+
+	return false;
+}
+
+bool AIMAP_IsWallClimbClosing(const edict_t* Player, const AvHAIPathNode* PathNode)
+{
+	if (FNullEnt(Player) || !PathNode || !PathNode->IsValidMove() || !PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB)) { return false; }
+
+	const bool bAlreadyClimbing = !(Player->v.flags & FL_ONGROUND);
+
+	const Vector ClimbStart = (bAlreadyClimbing) ? Player->v.origin : PathNode->FromLocation;
+
 	for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
 	{
-		const DynamicMapObjectHandle ThisObjectHandle = *it;
+		const DynamicMapObject* ThisObject = it->GetObjectRef();
 
-		const DynamicMapObject* ThisObject = ThisObjectHandle.GetObjectRef();
+		if (!ThisObject || !ThisObject->BlocksMovement() || ThisObject->State != EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { continue; }
+
+		if (AIMAP_HasPlayerPassedObject(Player, ThisObject, PathNode)) { continue; }
+
+		const DynamicMapObjectStop* NextStop = ThisObject->GetNextStop();
+		const DynamicMapObjectStop* PreviousStop = ThisObject->GetPreviousStop();
+
+		// Rotating doors turn on the spot, so we can't tell from the stop location if they are opening or closing
+		if (!NextStop || (PreviousStop && vEquals(NextStop->StopLocation, PreviousStop->StopLocation, 5.0f))) { continue; }
+
+		// It's going to come to rest in our way
+		if (AIMAP_DoesObjectBlockClimb(ThisObject, NextStop->StopLocation, ClimbStart, PathNode->ToLocation, PathNode->RequiredClimbZ, bAlreadyClimbing)) { return true; }
+
+		// It won't stop in our way, but it's above us and will come down through us to get there (e.g. a lift going back down)
+		const Vector CurrentLocation = UTIL_GetCentreOfEntity(ThisObject->Edict);
+
+		if (bAlreadyClimbing && NextStop->StopLocation.z < CurrentLocation.z
+			&& AIMAP_DoesObjectBlockClimb(ThisObject, CurrentLocation, ClimbStart, PathNode->ToLocation, PathNode->RequiredClimbZ, bAlreadyClimbing))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* PathNode, const DynamicMapObjectHandle& IgnoreObjectHandle)
+{
+	const DynamicMapObject* IgnoreObject = IgnoreObjectHandle.GetObjectRef();
+
+	for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
+	{
+		const DynamicMapObject* ThisObject = it->GetObjectRef();
 
 		if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
 
 		if (IgnoreObject && ThisObject == IgnoreObject) { continue; }
 
-		if (vBoxIntersectsAABB(FromLoc, TargetLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
+		if (AIMAP_DoesObjectBlockPathPoint(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), PathNode))
 		{
-			return ThisObjectHandle;
-		}
-
-		if (vBoxIntersectsAABB(TargetLoc, ToLoc, Vector(1.0f, 1.0f, 4.0f), ThisObject->Edict->v.absmin, ThisObject->Edict->v.absmax))
-		{
-			return ThisObjectHandle;
+			return *it;
 		}
 	}
 
-	return NullHandle;
+	return DynamicMapObjectHandle();
+}
+
+std::vector<DynamicMapObjectHandle> AIMAP_FindAllObjectsBlockingPathPoint(const AvHAIPathNode* PathNode)
+{
+	std::vector<DynamicMapObjectHandle> Result;
+
+	for (auto it = DynamicMapObjectHandles.begin(); it != DynamicMapObjectHandles.end(); it++)
+	{
+		const DynamicMapObject* ThisObject = it->GetObjectRef();
+
+		if (!ThisObject || !ThisObject->BlocksMovement()) { continue; }
+
+		if (AIMAP_DoesObjectBlockPathPoint(ThisObject, UTIL_GetCentreOfEntity(ThisObject->Edict), PathNode))
+		{
+			Result.push_back(*it);
+		}
+	}
+
+	return Result;
 }
 
 void AIMAP_PopulateAllConnectionsAffectedByDynamicObjects()

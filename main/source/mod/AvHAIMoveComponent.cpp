@@ -9,6 +9,9 @@
 
 static constexpr float kLeapImpulse = 500.0f; // Impulse applied to the skulk when leaping
 static constexpr float kBlinkImpulse = 255.0f; // We use a high value for blink since you can technically keep blinking to go really far
+static constexpr float kMaxBlockedByIdleObjectTime = 5.0f; // How long to be stuck behind an idle map object before activating it remotely. Must be less than the 10s it takes to suicide
+static constexpr float kMaxBlockedByPreparingObjectTime = 20.0f; // As above, but for an object which has been triggered and hasn't moved yet
+static constexpr float kMaxClimbAbortTime = 5.0f; // How long to wait to land after letting go of a wall, before giving up and finding a new path anyway
 
 // Computes the exact horizontal velocity needed to land on TargetPosition given current Z and Vz.
 // Returns false if the current vertical trajectory will not reach TargetZ (needs another leap/blink).
@@ -66,6 +69,11 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 	const NavAgentProfile* NavProfile = OwningAIPlayer->GetNavProfile();
 	const edict_t* Edict = OwningAIPlayer->Edict;
+
+	if (ClimbAbortedTime > 0.0f)
+	{
+		return ProgressAbortedClimb(Path);
+	}
 
 	if (AINAV_IsPathPointComplete(NavProfile, OwningAIPlayer->Edict, CurrentPathNode, NextPathNode))
 	{
@@ -144,6 +152,28 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 		{
 			return EAINavMoveResult::NAV_MOVE_NOPATH;
 		}
+
+		// The old path nodes no longer exist, so make sure we're using the new ones
+		CurrentPathNode = Path->GetCurrentPathNode();
+		NextPathNode = Path->GetNextPathNode();
+
+		if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return EAINavMoveResult::NAV_MOVE_NOPATH; }
+	}
+
+	const bool bIsWallClimbing = CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB) && !OwningAIPlayer->IsOnGround();
+
+	if (AIMAP_IsWallClimbClosing(Edict, CurrentPathNode))
+	{
+		if (bIsWallClimbing)
+		{
+			// Something is closing above us, so let go of the wall and think again once we've landed
+			ClimbAbortedTime = gpGlobals->time;
+			return ProgressAbortedClimb(Path);
+		}
+
+		// Haven't started climbing yet, so wait for it to finish moving. We can then see if we need to activate it again
+		OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+		return EAINavMoveResult::NAV_MOVE_SUCCESS;
 	}
 
 	AvHAIMoveTask NewMoveTask;
@@ -185,10 +215,30 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 	if (!CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
 	{
-		const DynamicMapObjectHandle BlockingObjectHandle = AIMAP_FindObjectBlockingPathPoint(CurrentPathNode, DynamicMapObjectHandle());
+		std::vector<DynamicMapObjectHandle> BlockingObjectHandles = AIMAP_FindAllObjectsBlockingPathPoint(CurrentPathNode);
 
-		if (const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef())
+		// If we're part-way through a climb or fall, then we don't care about anything we've already gone past
+		for (auto it = BlockingObjectHandles.begin(); it != BlockingObjectHandles.end();)
 		{
+			if (AIMAP_HasPlayerPassedObject(Edict, it->GetObjectRef(), CurrentPathNode))
+			{
+				it = BlockingObjectHandles.erase(it);
+			}
+			else
+			{
+				it++;
+			}
+		}
+
+		CheckBlockedByObjectAndReact(Path, BlockingObjectHandles);
+
+		for (const DynamicMapObjectHandle& BlockingObjectHandle : BlockingObjectHandles)
+		{
+			const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef();
+
+			// If we're already on the wall then anything still moving is getting out of our way, so keep climbing rather than stop and fall off
+			if (!BlockingObject || bIsWallClimbing) { continue; }
+
 			if (BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_PREPARING
 				|| BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
 			{
@@ -305,38 +355,120 @@ bool AvHAIMoveComponent::CheckAndAddRequiredMovementTasks(const AvHAIPath* Path,
 			}
 		}
 
-		const DynamicMapObjectHandle BlockingObjectHandle = AIMAP_FindObjectBlockingPathPoint(FutureNode, DynamicMapObjectHandle());
+		const std::vector<DynamicMapObjectHandle> BlockingObjectHandles = AIMAP_FindAllObjectsBlockingPathPoint(FutureNode);
 
-		const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef();
-
-		// Sometimes, weldable panels and things get incorrectly flagged as being in the way. If the path does not explicitly require a weld capability, ignore any blocking weldables.
-		// If a weldable is truly in the way, it should have placed NAV_AREA_WELD obstacles or modified impacted off-mesh connections, so the path should acknowledge that.
-		if (!BlockingObject || (!Path->HasRequiredFlag(EAINavMovementFlag::NAV_FLAG_WELD) && BlockingObject->Type == EAIDynamicMapObjectType::TRIGGER_WELD)) { continue; }
-
-		if (BlockingObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { continue; }
-
-		const bool bHasTask = AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
-
-		if (!bHasTask)
+		for (const DynamicMapObjectHandle& BlockingObjectHandle : BlockingObjectHandles)
 		{
-			for (auto TriggerIt = BlockingObject->Triggers.begin(); TriggerIt != BlockingObject->Triggers.end(); TriggerIt++)
-			{
-				const DynamicMapObjectHandle& ThisTriggerHandle = *TriggerIt;
+			const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef();
 
-				const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
+			// Sometimes, weldable panels and things get incorrectly flagged as being in the way. If the path does not explicitly require a weld capability, ignore any blocking weldables.
+			// If a weldable is truly in the way, it should have placed NAV_AREA_WELD obstacles or modified impacted off-mesh connections, so the path should acknowledge that.
+			if (!BlockingObject || (!Path->HasRequiredFlag(EAINavMovementFlag::NAV_FLAG_WELD) && BlockingObject->Type == EAIDynamicMapObjectType::TRIGGER_WELD)) { continue; }
 
-				if (ThisTrigger && ThisTrigger->IsValid() && ThisTrigger->bIsActive && ThisTrigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE)
-				{
-					AIMAP_ForceActivateTrigger(OwningAIPlayer, ThisTrigger);
-					break;
-				}
-			}
+			// We're part-way through a climb or fall and have already gone past it, so it doesn't matter
+			if (FutureNode == CurrentPathNode && AIMAP_HasPlayerPassedObject(Edict, BlockingObject, FutureNode)) { continue; }
+
+			// If it's already moving (or about to), then let it finish. Either it will get out of the way by itself, or we can activate it once it has stopped
+			if (BlockingObject->State != EAIDynamicMapObjectState::OBJECTSTATE_IDLE) { continue; }
+
+			// Activating it won't get it out of our way, so don't bother (e.g. a lift which is in the way whether it's up or down)
+			if (!AIMAP_WillNextStopClearPathPoint(BlockingObject, FutureNode)) { continue; }
+
+			// If we can't reach a trigger from our side then just carry on and wait by the object. If it never moves, CheckBlockedByObjectAndReact will step in
+			return AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
 		}
-
-		return bHasTask;
 	}
 
 	return false;
+}
+
+EAINavMoveResult AvHAIMoveComponent::ProgressAbortedClimb(AvHAIPath* Path)
+{
+	const bool bHasLanded = OwningAIPlayer->IsOnGround() || OwningAIPlayer->IsOnLadder() || OwningAIPlayer->IsInWater();
+
+	// Time limit is just in case we get wedged somewhere and never land
+	if (!bHasLanded && gpGlobals->time >= ClimbAbortedTime && gpGlobals->time - ClimbAbortedTime < kMaxClimbAbortTime)
+	{
+		// Skulks can't stick to walls while crouching, so this makes them let go
+		NextFrameMovementInput.bShouldCrouch = true;
+		return EAINavMoveResult::NAV_MOVE_SUCCESS;
+	}
+
+	ClimbAbortedTime = 0.0f;
+
+	if (Path->bIsPendingTermination)
+	{
+		Path->Clear();
+		return EAINavMoveResult::NAV_MOVE_PATH_COMPLETE;
+	}
+
+	const Vector FromLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
+
+	const bool bSucceededRegen = AINAV_FindPathClosestToPoint(OwningAIPlayer->GetNavProfile(), FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius());
+
+	return (bSucceededRegen) ? EAINavMoveResult::NAV_MOVE_SUCCESS : EAINavMoveResult::NAV_MOVE_NOPATH;
+}
+
+void AvHAIMoveComponent::CheckBlockedByObjectAndReact(const AvHAIPath* Path, const std::vector<DynamicMapObjectHandle>& BlockingObjectHandles)
+{
+	const DynamicMapObject* StuckObject = nullptr;
+
+	for (const DynamicMapObjectHandle& BlockingObjectHandle : BlockingObjectHandles)
+	{
+		const DynamicMapObject* BlockingObject = BlockingObjectHandle.GetObjectRef();
+
+		if (!BlockingObject || (!Path->HasRequiredFlag(EAINavMovementFlag::NAV_FLAG_WELD) && BlockingObject->Type == EAIDynamicMapObjectType::TRIGGER_WELD)) { continue; }
+
+		// Something is happening, so be patient
+		if (BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+		{
+			StuckObject = nullptr;
+			break;
+		}
+
+		if (!StuckObject)
+		{
+			StuckObject = BlockingObject;
+		}
+	}
+
+	if (!StuckObject)
+	{
+		BlockedByObject = nullptr;
+		return;
+	}
+
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
+
+	// Restart the clock if this is a new blockage, or we're still able to move around (e.g. we haven't reached the object yet)
+	if (BlockedByObject != StuckObject->Edict
+		|| gpGlobals->time < BlockedByObjectTime
+		|| vDist3DSq(BotLocation, BlockedByObjectLocation) > sqrf(64.0f))
+	{
+		BlockedByObject = StuckObject->Edict;
+		BlockedByObjectTime = gpGlobals->time;
+		BlockedByObjectLocation = BotLocation;
+		return;
+	}
+
+	// Give it much longer if the object says it is about to move, as it could be on a long delay
+	const float MaxBlockedTime = (StuckObject->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE) ? kMaxBlockedByIdleObjectTime : kMaxBlockedByPreparingObjectTime;
+
+	if (gpGlobals->time - BlockedByObjectTime < MaxBlockedTime) { return; }
+
+	// We are hopelessly stuck and can't figure out how to get the object out of the way, so cheat and activate it remotely
+	BlockedByObjectTime = gpGlobals->time;
+
+	for (auto TriggerIt = StuckObject->Triggers.begin(); TriggerIt != StuckObject->Triggers.end(); TriggerIt++)
+	{
+		const DynamicMapObject* ThisTrigger = TriggerIt->GetObjectRef();
+
+		if (ThisTrigger && ThisTrigger->IsValid() && ThisTrigger->bIsActive && ThisTrigger->State == EAIDynamicMapObjectState::OBJECTSTATE_IDLE)
+		{
+			AIMAP_ForceActivateTrigger(OwningAIPlayer, ThisTrigger);
+			break;
+		}
+	}
 }
 
 void AvHAIMoveComponent::AddMovementTask(AvHAIMoveTask& NewTask)
@@ -2016,11 +2148,17 @@ bool AvHAIMoveComponent::NewClimbDownLadderMove(AvHAIPath* Path)
 	const AvHAIPathNode* NextPathNode = Path->GetNextPathNode();
 
 	edict_t* Edict = OwningAIPlayer->Edict;
+
+	// Skulks can't use ladders, so they have to climb down the wall instead
+	if (IsPlayerSkulk(Edict))
+	{
+		return NewSkulkClimbDownLadderMove(Path);
+	}
+
 	const bool bHasNextPathNode = NextPathNode && NextPathNode->IsValidMove();
 	const Vector BotLocation = OwningAIPlayer->GetLocation();
 	const Vector CollisionTopLocation = OwningAIPlayer->GetTopOfHitbox();
 	const Vector CollisionBottomLocation = OwningAIPlayer->GetBottomOfHitbox();
-	const bool bPlayerIsSkulk = IsPlayerSkulk(Edict);
 	const float PlayerRadius = OwningAIPlayer->GetPlayerRadius();
 
 	edict_t* CurrentLadder = UTIL_GetNearestLadderAtPoint(BotLocation);
@@ -2034,28 +2172,17 @@ bool AvHAIMoveComponent::NewClimbDownLadderMove(AvHAIPath* Path)
 	Vector LadderBottom = LadderCentre;
 	LadderBottom.z = CurrentLadder->v.absmin.z;
 
-	bool bIsOnLadder = OwningAIPlayer->IsOnLadder();
-
-	if (bPlayerIsSkulk)
-	{
-		const Vector MountPoint = AINAV_GetLadderMountPoint(CurrentLadder, CurrentPathNode->FromLocation);
-
-		if (!vIsZero(MountPoint))
-		{
-			if (vDist2DSq(BotLocation, MountPoint) < sqrf(PlayerRadius))
-			{
-				const Vector TraceDir = vGetNormalized2D(LadderCentre - BotLocation);
-				const edict_t* HitEdict = UTIL_TraceEntityHull(Edict, BotLocation, BotLocation + (TraceDir * 2.0f));
-				bIsOnLadder = HitEdict == CurrentLadder;
-			}
-		}
-	}
+	const bool bIsOnLadder = OwningAIPlayer->IsOnLadder();
 
 	if (!bIsOnLadder)
 	{
 		if (OwningAIPlayer->IsOnGround())
 		{
-			if (AINAV_IsPointDirectlyReachable(&NavProfile, CollisionBottomLocation, CurrentPathNode->ToLocation))
+			// If we're already at the bottom then never try to mount the ladder again, even if we've landed slightly off the nav mesh (e.g. right up against the ladder)
+			const bool bIsAtBottom = (CurrentPathNode->FromLocation.z - CurrentPathNode->ToLocation.z > max_ai_jump_height)
+				&& (fabsf(CollisionBottomLocation.z - CurrentPathNode->ToFloorLocation.z) <= 18.0f);
+
+			if (bIsAtBottom || AINAV_IsPointDirectlyReachable(&NavProfile, CollisionBottomLocation, CurrentPathNode->ToLocation))
 			{
 				NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->ToLocation - BotLocation);
 
@@ -2171,6 +2298,134 @@ bool AvHAIMoveComponent::NewClimbDownLadderMove(AvHAIPath* Path)
 
 	NextFrameMovementInput.DesiredMoveDirection = ClimbDir;
 	NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->ToLocation;
+
+	return true;
+}
+
+bool AvHAIMoveComponent::NewSkulkClimbDownLadderMove(AvHAIPath* Path)
+{
+	if (!Path || !Path->IsValidPath()) { return false; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
+
+	// It's a straight drop to the bottom, so no need to mess around with the ladder at all
+	if (AINAV_CanFallDownLadder(CurrentPathNode))
+	{
+		const bool bFallSuccess = NewFallMove(Path);
+
+		// Don't stick to the walls on the way down
+		NextFrameMovementInput.bShouldCrouch = true;
+
+		return bFallSuccess;
+	}
+
+	edict_t* Edict = OwningAIPlayer->Edict;
+
+	const edict_t* Ladder = UTIL_GetNearestLadderAtPoint(CurrentPathNode->FromLocation);
+
+	if (FNullEnt(Ladder))
+	{
+		return MoveToWithoutNav(CurrentPathNode->ToLocation) == EAINavMoveResult::NAV_MOVE_SUCCESS;
+	}
+
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
+	const Vector EyePosition = OwningAIPlayer->GetEyePosition();
+	const Vector CollisionBottomLocation = OwningAIPlayer->GetBottomOfHitbox();
+	const Vector EndLocation = CurrentPathNode->ToLocation;
+
+	const Vector DescentPoint = AINAV_GetLadderDescentPoint(Ladder, CurrentPathNode);
+	const bool bUseXAxis = (Ladder->v.size.x < Ladder->v.size.y);
+
+	Vector LadderDir = UTIL_GetCentreOfEntity(Ladder) - DescentPoint;
+	LadderDir = (bUseXAxis) ? Vector(LadderDir.x, 0.0f, 0.0f) : Vector(0.0f, LadderDir.y, 0.0f);
+	LadderDir = vGetNormalized2D(LadderDir);
+
+	const Vector EndDir = vGetNormalized2D(EndLocation - BotLocation);
+
+	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
+
+	if (bIsOnGround)
+	{
+		const float FloorHeightDiff = CollisionBottomLocation.z - CurrentPathNode->ToFloorLocation.z;
+
+		// We've made it to the bottom, so just head to the end point
+		if (fabsf(FloorHeightDiff) <= 18.0f || AINAV_IsPointDirectlyReachable(&NavProfile, CollisionBottomLocation, EndLocation))
+		{
+			NextFrameMovementInput.DesiredMoveDirection = EndDir;
+			return true;
+		}
+	}
+
+	// We always crouch as skulk in NextMove, so we reverse it here so we can wall-stick
+	NextFrameMovementInput.bShouldCrouch = false;
+	NextFrameMovementInput.bSnapView = true;
+
+	const float HeightAboveEnd = BotLocation.z - EndLocation.z;
+
+	// We're level with the end point and nothing is in the way, so slide off the ladder
+	if (HeightAboveEnd >= 0.0f && HeightAboveEnd <= max_ai_jump_height)
+	{
+		const Vector DisembarkPoint = Vector(EndLocation.x, EndLocation.y, BotLocation.z);
+
+		if (HeightAboveEnd <= 5.0f || UTIL_QuickHullTrace(Edict, BotLocation, DisembarkPoint, head_hull))
+		{
+			NextFrameMovementInput.DesiredMoveDirection = EndDir;
+			NextFrameMovementInput.RequiredLookLocation = EyePosition + (EndDir * 50.0f);
+
+			// Once there is floor beneath us, let go of the wall and drop down to it
+			const Vector FloorCheck = Vector(BotLocation.x, BotLocation.y, EndLocation.z - 10.0f);
+
+			NextFrameMovementInput.bShouldCrouch = !UTIL_QuickHullTrace(Edict, BotLocation, FloorCheck, head_hull);
+
+			return true;
+		}
+	}
+
+	// We're not below the top of the ladder yet, so move in front of it until we go over the edge and drop down far enough to grab the wall.
+	// If we turn towards the ladder any sooner, then we can end up straight back on the ledge we've just stepped off
+	if (HeightAboveEnd > 0.0f && (bIsOnGround || BotLocation.z > CurrentPathNode->FromLocation.z - 24.0f))
+	{
+		const float DescentPointDist = vDist2D(BotLocation, DescentPoint);
+		const Vector MountDir = (DescentPointDist > 1.0f) ? vGetNormalized2D(DescentPoint - BotLocation) : LadderDir;
+
+		// Once we're close, face the ladder and stay facing it, otherwise we'll spin around if we overshoot
+		const Vector LookDir = (DescentPointDist > 32.0f) ? MountDir : LadderDir;
+
+		NextFrameMovementInput.bShouldCrouch = true;
+		NextFrameMovementInput.bShouldWalk = true;
+		NextFrameMovementInput.RequiredLookLocation = EyePosition + (LookDir * 50.0f);
+
+		if (DescentPointDist > 32.0f || (bIsOnGround && DescentPointDist <= 1.0f))
+		{
+			NextFrameMovementInput.DesiredMoveDirection = MountDir;
+		}
+		else
+		{
+			// Slow down as we get there so we stop in the right place, as there might not be much room to fit through
+			Vector NewVelocity = MountDir * clampf(DescentPointDist * 10.0f, 30.0f, 100.0f);
+			NewVelocity.z = OwningAIPlayer->GetVelocity().z;
+
+			NextFrameMovementInput.VelocityOverride = NewVelocity;
+		}
+
+		return true;
+	}
+
+	// Still climbing. Push into the ladder while looking up or down, and keep in line with the middle of it so we don't catch on any ledges to the side
+	Vector SideOffset = DescentPoint - BotLocation;
+	SideOffset = (bUseXAxis) ? Vector(0.0f, SideOffset.y, 0.0f) : Vector(SideOffset.x, 0.0f, 0.0f);
+
+	Vector ClimbDir = LadderDir;
+
+	if (SideOffset.Length2D() > 8.0f)
+	{
+		ClimbDir = vGetNormalized2D(LadderDir + vGetNormalized2D(SideOffset));
+	}
+
+	NextFrameMovementInput.DesiredMoveDirection = ClimbDir;
+	NextFrameMovementInput.RequiredLookLocation = EyePosition + (ClimbDir * 50.0f) + Vector(0.0f, 0.0f, (HeightAboveEnd > 0.0f) ? -100.0f : 100.0f);
 
 	return true;
 }

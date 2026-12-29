@@ -214,7 +214,18 @@ EAITriggerLinkType AIMAP_IsDynamicMapTriggerLinkedToObject(edict_t* TriggerObjec
 void AIMAP_PopulateConnectionsAffectedByDynamicObject(DynamicMapObjectHandle& ObjectHandle);
 DynamicMapObjectHandle AIMAP_GetClosestPlatformToPoints(const NavAgentProfile* NavProfile, const Vector StartPoint, const Vector EndPoint);
 
+// Would the object be in the way of this path node if it was at ObjectLocation? This can be its current position or one of its stop points
+bool AIMAP_DoesObjectBlockPathPoint(const DynamicMapObject* Object, const Vector& ObjectLocation, const AvHAIPathNode* PathNode);
+
+// If the object moves to its next stop, will it be out of the way of this path node? If not, there is no point activating it
+bool AIMAP_WillNextStopClearPathPoint(const DynamicMapObject* Object, const AvHAIPathNode* PathNode);
+// If the player is part-way through a wall climb or fall, have they already gone past this object? If so, it can't get in the way of the rest of the move
+bool AIMAP_HasPlayerPassedObject(const edict_t* Player, const DynamicMapObject* Object, const AvHAIPathNode* PathNode);
+// Is something moving into the way of this wall climb? If the player is already climbing, then only checks the part of the climb they have left
+bool AIMAP_IsWallClimbClosing(const edict_t* Player, const AvHAIPathNode* PathNode);
+
 DynamicMapObjectHandle AIMAP_FindObjectBlockingPathPoint(const AvHAIPathNode* PathNode, const DynamicMapObjectHandle& IgnoreObjectHandle);
+std::vector<DynamicMapObjectHandle> AIMAP_FindAllObjectsBlockingPathPoint(const AvHAIPathNode* PathNode);
 
 bool AIMAP_IsOffMeshConnectionAffectedByObject(const DynamicMapObjectHandle& TestObjectHandle, const Vector& ObjectPosition, const OffMeshConnectionHandle& ConnectionHandle);
 
@@ -228,13 +239,21 @@ bool AIMAP_GetDesiredPlatformStops(const DynamicMapObjectHandle& PlatformHandle,
 bool AIMAP_CanBoardPlatform(const NavAgentProfile* NavProfile, const DynamicMapObject* Platform, const Vector& BoardingPoint, const Vector& DesiredStop);
 DynamicMapObjectHandle AIMAP_GetTriggerReachableFromPlatform(const DynamicMapObjectHandle& PlatformHandle, float LiftHeight, const Vector& PlatformPosition = ZERO_VECTOR);
 
+// Does the object get in the way of a straight-line move? ObjectLocation is the centre of the object, which can be its current position or one of its stop points
+bool AIMAP_DoesObjectBlockMove(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& MoveStart, const Vector& MoveEnd);
+// Does the object stop us dropping down anywhere between the start and end of a fall? Takes map geometry into account, so knows if we can't go around the object
+bool AIMAP_DoesObjectBlockFall(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FallStart, const Vector& FallEnd);
+// Is the object in the way of a wall climb? Finds the gap in the map next to the ledge we're climbing to, and checks if the object is in it.
+// ClimbHeight is the height we need to reach to get over any railings etc. at the top.
+// If bAlreadyClimbing is true, ClimbStart is where we are on the wall right now, so everything from there up to the top counts
+bool AIMAP_DoesObjectBlockClimb(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& ClimbStart, const Vector& ClimbEnd, float ClimbHeight, bool bAlreadyClimbing = false);
 bool AIMAP_IsPathBlockedByObject(const NavAgentProfile* NavProfile, const Vector StartLoc, const Vector EndLoc, const DynamicMapObject* SearchObject);
 
 Vector AIMAP_GetTriggerFloorLocation(const NavAgentProfile* NavProfile, const DynamicMapObject* TriggerObject, const Vector& UserLocation);
 
 void AIMAP_ForceActivateTrigger(const AvHAIPlayer* AIPlayer, const DynamicMapObject* TriggerObject);
 
-const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocation, const Vector ToLocation, const EAINavMovementFlag MovementFlag, const DynamicMapObject* SearchObject, const DynamicMapObject* IgnoreObject);
+const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocation, const Vector ToLocation, const EAINavMovementFlag MovementFlag, const float ClimbHeight, const DynamicMapObject* SearchObject, const DynamicMapObject* IgnoreObject);
 
 // Removes all temporary obstacles from the map
 void AIMAP_ApplyTempObstaclesToObject(DynamicMapObject* Object, EAINavArea Area);

@@ -378,6 +378,10 @@ bool AINAV_CheckMapObjectForMovementTasks(const NavAgentProfile* NavProfile, con
 bool AINAV_CheckPlatformForMovementTasks(const NavAgentProfile* NavProfile, const AvHAIPathNode* ImpactedPathNode, const edict_t* Platform, AvHAIMoveTask& NewMoveTask);
 
 Vector AINAV_GetLadderMountPoint(const edict_t* MountLadder, const Vector StartPoint);
+// Finds the point next to the ladder where a skulk can climb down it, i.e. the side of the ladder which isn't blocked by the floor we're starting from
+Vector AINAV_GetLadderDescentPoint(const edict_t* Ladder, const AvHAIPathNode* PathNode);
+// Can we get down this ladder by just walking off the edge and falling? False if we have to move sideways to get on or off the ladder
+bool AINAV_CanFallDownLadder(const AvHAIPathNode* PathNode);
 
 Vector AINAV_AdjustPointForPathfinding(const NavAgentProfile* NavProfile, const Vector& Point);
 
@@ -415,6 +419,8 @@ bool AINAV_IsFlyMoveComplete(const NavAgentProfile* NavProfile, const edict_t* A
 bool AINAV_IsOffPathNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffWalkNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffLadderNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
+// Can the bot get to the bottom of the fall (or at least further down) by carrying on towards the end point from where they are now?
+bool AINAV_CanContinueFall(const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffFallNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffJumpNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffPlatformNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);

@@ -1078,21 +1078,116 @@ bool AINAV_IsOffLadderNode(const NavAgentProfile* NavProfile, const edict_t* AIP
 	return false;
 }
 
+// Is this a door, lift etc. which is only temporarily in the way of our fall? If so then we're not off the path, we just need to move the object or wait for it
+static bool AINAV_IsTemporaryFallBlockage(const edict_t* HitEdict, const AvHAIPathNode* PathNode)
+{
+	if (FNullEnt(HitEdict)) { return false; }
+
+	const DynamicMapObjectHandle ObjectHandle = AIMAP_GetDynamicObjectByEdict(HitEdict);
+
+	const DynamicMapObject* Object = ObjectHandle.GetObjectRef();
+
+	if (!Object) { return false; }
+
+	if (Object->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING || Object->State == EAIDynamicMapObjectState::OBJECTSTATE_PREPARING) { return true; }
+
+	return AIMAP_DoesObjectBlockPathPoint(Object, UTIL_GetCentreOfEntity(Object->Edict), PathNode);
+}
+
+bool AINAV_CanContinueFall(const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
+{
+	if (!UTIL_IsEdictActive(AIPlayer) || !PathNode || !PathNode->IsValidMove()) { return false; }
+
+	const float StepHeight = 18.0f;
+	const float FeetHeight = GetPlayerBottomOfCollisionHull(AIPlayer).z;
+	const float EndHeight = PathNode->ToFloorLocation.z;
+
+	// We've ended up below where we wanted to land, and we can't fall upwards
+	if (FeetHeight < EndHeight - StepHeight) { return false; }
+
+	const Vector BotLocation = AIPlayer->v.origin;
+	const Vector MoveDir = vGetNormalized2D(PathNode->ToLocation - BotLocation);
+	const float TotalDist = vDist2D(BotLocation, PathNode->ToLocation);
+
+	bool bFoundValidStart = false;
+
+	// Try walking straight towards the end point, since that is what the fall move will do. If that fails, see if we can get further by stepping up
+	const float StartOffsets[2] = { 2.0f, StepHeight };
+
+	for (int32 i = 0; i < 2; i++)
+	{
+		const Vector Start = BotLocation + Vector(0.0f, 0.0f, StartOffsets[i]);
+
+		TraceResult Hit;
+		UTIL_TraceHull(Start, Vector(PathNode->ToLocation.x, PathNode->ToLocation.y, Start.z), ignore_monsters, head_hull, AIPlayer->v.pContainingEntity, &Hit);
+
+		if (Hit.fStartSolid) { continue; }
+
+		bFoundValidStart = true;
+
+		if (Hit.flFraction < 1.0f && AINAV_IsTemporaryFallBlockage(Hit.pHit, PathNode)) { return true; }
+
+		const float MaxDist = TotalDist * Hit.flFraction;
+
+		// We're already down at the bottom, so we only need to be able to walk the rest of the way
+		if (FeetHeight <= EndHeight + max_ai_jump_height)
+		{
+			if (TotalDist - MaxDist <= GetPlayerRadius(AIPlayer)) { return true; }
+
+			continue;
+		}
+
+		// We're on a ledge or something, or haven't dropped yet. See if there is anywhere ahead of us where we can drop further down
+		for (float Dist = 0.0f; Dist <= MaxDist; Dist += 8.0f)
+		{
+			const Vector DropStart = Start + (MoveDir * Dist);
+			const Vector DropEnd = Vector(DropStart.x, DropStart.y, EndHeight + StepHeight);
+
+			UTIL_TraceHull(DropStart, DropEnd, ignore_monsters, head_hull, AIPlayer->v.pContainingEntity, &Hit);
+
+			if (Hit.fStartSolid) { continue; }
+
+			// Offset the head hull size to get the floor height where we'd land. We don't have to make it all the way down, as long as we're making progress
+			const float LandingHeight = Hit.vecEndPos.z - 18.0f;
+
+			if (LandingHeight < FeetHeight - StepHeight) { return true; }
+
+			if (Hit.flFraction < 1.0f && AINAV_IsTemporaryFallBlockage(Hit.pHit, PathNode)) { return true; }
+		}
+	}
+
+	// If we're stuck inside something then a new path isn't going to help, so leave it to the stuck detection to get us out
+	return !bFoundValidStart;
+}
+
 bool AINAV_IsOffFallNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
 {
 	if (!NavProfile || !UTIL_IsEdictActive(AIPlayer) || !PathNode || !PathNode->IsValidMove()) { return true; }
 
+	// Still falling, so wait and see where we land
 	if (!IsPlayerOnGround(AIPlayer)) { return false; }
 
-	const Vector FloorPosition = UTIL_GetFloorUnderEntity(AIPlayer);
-
-	if (!AINAV_IsPointDirectlyReachable(NavProfile, FloorPosition, PathNode->FromLocation)
-		&& !AINAV_IsPointDirectlyReachable(NavProfile, FloorPosition, PathNode->ToLocation))
+	// Haven't set off yet, or have just arrived
+	if (vPointOverlaps3D(PathNode->FromLocation, AIPlayer->v.absmin, AIPlayer->v.absmax)
+		|| vPointOverlaps3D(PathNode->ToLocation, AIPlayer->v.absmin, AIPlayer->v.absmax))
 	{
-		return true;
+		return false;
 	}
 
-	return false;
+	// We're standing on a lift or something that we want to drop past, so let the movement code deal with it
+	if (AINAV_IsTemporaryFallBlockage(AIPlayer->v.groundentity, PathNode)) { return false; }
+
+	// Use where our feet actually are rather than tracing for the floor, so we don't confuse the floor underneath a lift with the lift we're standing on
+	const Vector FeetLocation = GetPlayerBottomOfCollisionHull(AIPlayer);
+
+	if (AINAV_IsPointDirectlyReachable(NavProfile, FeetLocation, PathNode->FromLocation)
+		|| AINAV_IsPointDirectlyReachable(NavProfile, FeetLocation, PathNode->ToLocation))
+	{
+		return false;
+	}
+
+	// We're somewhere we didn't expect, such as on a ledge or on top of a lift. That's only a problem if we can't carry on down from here
+	return !AINAV_CanContinueFall(AIPlayer, PathNode);
 }
 
 bool AINAV_IsOffJumpNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
@@ -1615,7 +1710,21 @@ bool AINAV_IsLadderMoveComplete(const NavAgentProfile* NavProfile, const edict_t
 {
 	if (!NavProfile || !UTIL_IsEdictActive(AIPlayer) || !CurrentPathNode || !CurrentPathNode->IsValidMove()) { return true; }
 
-	if (IsPlayerOnLadder(AIPlayer)) { return false; }
+	bool bIsOnLadder = IsPlayerOnLadder(AIPlayer);
+
+	if (IsPlayerSkulk(AIPlayer))
+	{
+		// Skulks don't really attach to ladders, so IsPlayerOnLadder only tells us if they're touching one. They could just be standing next to it having finished the climb.
+		// When going down there's nothing to detach from, so all that matters is if they've reached the bottom
+		const bool bGoingDownLadder = (CurrentPathNode->ToLocation.z < CurrentPathNode->FromLocation.z);
+
+		if (bGoingDownLadder || IsPlayerOnGround(AIPlayer))
+		{
+			bIsOnLadder = false;
+		}
+	}
+
+	if (bIsOnLadder) { return false; }
 
 	return vPointOverlaps3D(CurrentPathNode->ToLocation, AIPlayer->v.absmin, AIPlayer->v.absmax);
 }
@@ -1830,6 +1939,98 @@ Vector AINAV_GetLadderMountPoint(const edict_t* MountLadder, const Vector StartP
 	}
 
 	return MountPoint;
+}
+
+Vector AINAV_GetLadderDescentPoint(const edict_t* Ladder, const AvHAIPathNode* PathNode)
+{
+	if (FNullEnt(Ladder) || !PathNode || !PathNode->IsValidMove()) { return ZERO_VECTOR; }
+
+	const Vector LadderCentre = UTIL_GetCentreOfEntity(Ladder);
+
+	// The ladder faces along its thinnest axis. Try the side we're starting from first
+	const bool bUseXAxis = (Ladder->v.size.x < Ladder->v.size.y);
+	const float LadderHalfDepth = ((bUseXAxis) ? Ladder->v.size.x : Ladder->v.size.y) * 0.5f;
+
+	Vector LadderNormal = (bUseXAxis) ? Vector(1.0f, 0.0f, 0.0f) : Vector(0.0f, 1.0f, 0.0f);
+
+	if (vDotProduct2D(PathNode->FromLocation - LadderCentre, LadderNormal) < 0.0f)
+	{
+		LadderNormal = -LadderNormal;
+	}
+
+	const float StartZ = PathNode->FromLocation.z + 5.0f;
+	const float EndZ = fmaxf(PathNode->ToLocation.z + 5.0f, PathNode->FromLocation.z - 100.0f);
+
+	const Vector LadderRight = (bUseXAxis) ? Vector(0.0f, 1.0f, 0.0f) : Vector(1.0f, 0.0f, 0.0f);
+
+	// Second distance is for narrow shafts, where there might only just be enough room for a skulk
+	const float LadderDistances[2] = { 24.0f, 17.0f };
+
+	// Start in line with the middle of the ladder and work outwards, in case the ladder isn't in the middle of the opening
+	for (float SideDist = 0.0f; SideDist <= 16.0f; SideDist += 4.0f)
+	{
+		for (int32 i = 0; i < 8; i++)
+		{
+			// No need to test both left and right if we're in the middle
+			if (SideDist == 0.0f && i >= 4) { break; }
+
+			const Vector SideNormal = (i % 2 == 0) ? LadderNormal : -LadderNormal;
+			const float LadderDist = LadderDistances[(i / 2) % 2];
+			const float SideOffset = (i < 4) ? SideDist : -SideDist;
+
+			const Vector DescentPoint = LadderCentre + (SideNormal * (LadderHalfDepth + LadderDist)) + (LadderRight * SideOffset);
+
+			TraceResult Hit;
+			UTIL_TraceHull(Vector(DescentPoint.x, DescentPoint.y, StartZ), Vector(DescentPoint.x, DescentPoint.y, EndZ), ignore_monsters, head_hull, nullptr, &Hit);
+
+			if (!Hit.fStartSolid && Hit.flFraction >= 1.0f)
+			{
+				return Vector(DescentPoint.x, DescentPoint.y, PathNode->FromLocation.z);
+			}
+		}
+	}
+
+	return AINAV_GetLadderMountPoint(Ladder, PathNode->FromLocation);
+}
+
+bool AINAV_CanFallDownLadder(const AvHAIPathNode* PathNode)
+{
+	if (!PathNode || !PathNode->IsValidMove() || PathNode->ToLocation.z >= PathNode->FromLocation.z) { return false; }
+
+	const Vector FallStart = PathNode->FromLocation + Vector(0.0f, 0.0f, 5.0f);
+	const Vector FallEnd = PathNode->ToLocation + Vector(0.0f, 0.0f, 5.0f);
+
+	// See how far we can walk in a straight line towards the end point
+	TraceResult Hit;
+	UTIL_TraceHull(FallStart, Vector(FallEnd.x, FallEnd.y, FallStart.z), ignore_monsters, head_hull, nullptr, &Hit);
+
+	if (Hit.fStartSolid) { return false; }
+
+	const Vector MoveDir = vGetNormalized2D(FallEnd - FallStart);
+	const float MaxDist = vDist2D(FallStart, Hit.vecEndPos);
+
+	for (float Dist = 0.0f; Dist <= MaxDist; Dist += 4.0f)
+	{
+		const Vector DropStart = FallStart + (MoveDir * Dist);
+		const Vector DropEnd = Vector(DropStart.x, DropStart.y, FallEnd.z);
+
+		UTIL_TraceHull(DropStart, DropEnd, ignore_monsters, head_hull, nullptr, &Hit);
+
+		// Still over the ledge
+		if (Hit.fStartSolid || Hit.flFraction < 1.0f) { continue; }
+
+		// This is where we'll fall. There must be floor under us rather than the ladder carrying on down, otherwise we'd drop straight past the end point
+		UTIL_TraceHull(DropEnd, DropEnd - Vector(0.0f, 0.0f, 23.0f), ignore_monsters, head_hull, nullptr, &Hit);
+
+		if (Hit.fStartSolid || Hit.flFraction >= 1.0f) { return false; }
+
+		// And we need to be able to walk the rest of the way
+		UTIL_TraceHull(DropEnd, FallEnd, ignore_monsters, head_hull, nullptr, &Hit);
+
+		return (!Hit.fStartSolid && Hit.flFraction >= 1.0f);
+	}
+
+	return false;
 }
 
 Vector AINAV_GetFurthestVisiblePointOnPath(const Vector& ViewerLocation, const Vector& DesiredMoveDirection, const AvHAIPath* Path)

@@ -17,6 +17,7 @@
 #include "AvHAIMath.h"
 #include "AvHAITactical.h"
 #include "AvHAINavigation.h"
+#include "AvHAIMapData.h"
 
 enum class EAIMovementTraceType
 {
@@ -98,6 +99,12 @@ struct AvHAIMoveComponent
 
 	Vector LastOpenSpace = g_vecZero;
 
+	const edict_t* BlockedByObject = nullptr; // The dynamic map object currently stopping us from progressing along our path
+	float BlockedByObjectTime = 0.0f; // When we first got stuck behind the above object
+	Vector BlockedByObjectLocation = g_vecZero; // Where we were when we got stuck
+
+	float ClimbAbortedTime = 0.0f; // When we let go of a wall because something was closing above us. 0 if we're not aborting a climb
+
 	EAINavMoveResult MoveTo(const Vector& DesiredLocation);
 	EAINavMoveResult MoveToWithoutNav(const Vector& DesiredLocation);
 
@@ -126,6 +133,7 @@ struct AvHAIMoveComponent
 	bool NewMountLadderMove(AvHAIPath* Path);
 	bool NewClimbUpLadderMove(AvHAIPath* Path);
 	bool NewClimbDownLadderMove(AvHAIPath* Path);
+	bool NewSkulkClimbDownLadderMove(AvHAIPath* Path);
 	bool NewPlatformMove(AvHAIPath* Path);
 	bool NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Platform);
 	bool NewRidePlatformMove(AvHAIPath* Path, const edict_t* Platform, const Vector& DesiredStop);
@@ -150,6 +158,12 @@ struct AvHAIMoveComponent
 	// Checks the bot's current path and sees if there are any necessary movement tasks to progress (e.g. press button, break something)
 	// Returns true if a movement task was required and added.
 	bool CheckAndAddRequiredMovementTasks(const AvHAIPath* Path, const AvHAIMoveTask* CurrentMoveTask, AvHAIMoveTask& NewMoveTask);
+
+	// Failsafe: if the bot has been stuck behind an object for too long without finding a way to move it, then activate it remotely
+	// Let go of the wall, and then find a new path once we've landed
+	EAINavMoveResult ProgressAbortedClimb(AvHAIPath* Path);
+
+	void CheckBlockedByObjectAndReact(const AvHAIPath* Path, const std::vector<DynamicMapObjectHandle>& BlockingObjectHandles);
 
 	void RemoveMovementTask(const AvHAIMoveTask* Task);
 
@@ -192,6 +206,8 @@ struct AvHAIMoveComponent
 	void Reset()
 	{
 		MovementTasks.clear();
+		BlockedByObject = nullptr;
+		ClimbAbortedTime = 0.0f;
 	}
 
 	void ClearPath()
