@@ -13,6 +13,8 @@ static constexpr float kMaxBlockedByIdleObjectTime = 5.0f; // How long to be stu
 static constexpr float kMaxBlockedByPreparingObjectTime = 20.0f; // As above, but for an object which has been triggered and hasn't moved yet
 static constexpr float kMaxClimbAbortTime = 5.0f; // How long to wait to land after letting go of a wall, before giving up and finding a new path anyway
 
+static constexpr float kPlatformClearance = 8.0f; // How much space to leave between us and a moving platform while we wait for it
+
 // Settings for "blind" moving without the nav mesh (see MoveToWithoutNav)
 static constexpr int kMaxBlindMoveTracesPerFrame = 450; // How many traces all bots can use between them each frame. Raise this to find routes faster, lower it if the frame rate suffers
 static constexpr int kMaxBlindMoveTracesPerBot = 150; // How many of those traces can be used by a single bot, so everyone gets a turn
@@ -2612,26 +2614,7 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		}
 		else
 		{
-			const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
-
-			if (bIsWaitingToBoard)
-			{
-				OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
-				return true;
-			}
-
-			AvHAIMoveTask NewDestinationTask;
-
-			const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
-
-			const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask);
-
-			if (bSuccess)
-			{
-				AddMovementTask(NewDestinationTask);
-			}
-
-			return bSuccess;
+			return WaitForPlatformMove(Path, Platform);
 		}
 	}
 
@@ -2663,6 +2646,12 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	{
 		const DynamicMapObjectStop* NextStop = Platform->GetNextStop();
 
+		// We may have ended up in the way of the platform after activating it, so get clear before doing anything else
+		if (IsInPlatformPath(Platform, CollisionBottomLocation, OwningAIPlayer->GetPlayerRadius() + kPlatformClearance))
+		{
+			return WaitForPlatformMove(Path, Platform);
+		}
+
 		// We need to do a check to ensure that standing by the trigger won't cause us to block the platform.
 		if (NextStop && Platform->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
 		{
@@ -2673,30 +2662,12 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 				const Vector PlatformMinPosition = NextStop->StopLocation - (Platform->Edict->v.size * 0.5f);
 				const Vector PlatformMaxPosition = NextStop->StopLocation + (Platform->Edict->v.size * 0.5f);
 
-				const bool bInTheWay = vPointOverlaps2D(TriggerLocation, PlatformMinPosition, PlatformMaxPosition);
+				const bool bInTheWay = vPointOverlaps2D(TriggerLocation, PlatformMinPosition, PlatformMaxPosition)
+					|| IsInPlatformPath(Platform, TriggerLocation, OwningAIPlayer->GetPlayerRadius() + kPlatformClearance);
 
 				if (bInTheWay)
 				{
-					const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
-
-					if (bIsWaitingToBoard)
-					{
-						OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
-						return true;
-					}
-
-					AvHAIMoveTask NewDestinationTask;
-
-					const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
-
-					const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
-
-					if (bSuccess)
-					{
-						AddMovementTask(NewDestinationTask);
-					}
-
-					return bSuccess;
+					return WaitForPlatformMove(Path, Platform);
 				}
 			}
 		}
@@ -2730,27 +2701,108 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 	}
 	else
 	{
-		const bool bIsWaitingToBoard = OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation);
+		return WaitForPlatformMove(Path, Platform);
+	}
 
-		if (bIsWaitingToBoard)
+	return false;
+}
+
+bool AvHAIMoveComponent::IsInPlatformPath(const DynamicMapObject* Platform, const Vector& FootLocation, float Clearance) const
+{
+	if (!Platform || !Platform->IsValid() || Platform->State != EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { return false; }
+
+	const DynamicMapObjectStop* NextStop = Platform->GetNextStop();
+
+	if (!NextStop) { return false; }
+
+	// Checking if the platform's centre will pass through a box which is the size of the platform and ourselves combined is the same as checking if we will touch
+	const Vector HalfPlatformSize = Platform->Edict->v.size * 0.5f;
+
+	// Start slightly above the floor, otherwise we will think a platform which stops flush with the floor will hit us
+	const Vector BoxMin = FootLocation + Vector(-Clearance, -Clearance, 2.0f) - HalfPlatformSize;
+	const Vector BoxMax = FootLocation + Vector(Clearance, Clearance, GetPlayerHeight(OwningAIPlayer->Edict, false)) + HalfPlatformSize;
+
+	return vAISegmentIntersectsAABB(UTIL_GetCentreOfEntity(Platform->Edict), NextStop->StopLocation, BoxMin, BoxMax);
+}
+
+Vector AvHAIMoveComponent::GetPlatformWaitLocation(const DynamicMapObject* Platform, const Vector& EmbarkLocation) const
+{
+	static const float SearchAngles[8] = { 0.0f, 45.0f, -45.0f, 90.0f, -90.0f, 135.0f, -135.0f, 180.0f };
+
+	const float PlayerRadius = OwningAIPlayer->GetPlayerRadius();
+
+	// We're considered to be at a location if any part of us is touching it, so we could be stood up to our own radius closer to the platform than this
+	const float RequiredClearance = (PlayerRadius * 2.0f) + kPlatformClearance;
+
+	if (!IsInPlatformPath(Platform, EmbarkLocation, RequiredClearance)) { return EmbarkLocation; }
+
+	const Vector StopLocation = Platform->GetNextStop()->StopLocation;
+	const Vector HalfPlatformSize = Platform->Edict->v.size * 0.5f;
+
+	// Ideally back straight away from the nearest edge of the platform
+	Vector BackUpDirection = vGetNormalized2D(EmbarkLocation - vClosestPointOnBB2D(EmbarkLocation, StopLocation - HalfPlatformSize, StopLocation + HalfPlatformSize));
+
+	if (vIsZero(BackUpDirection))
+	{
+		BackUpDirection = vGetNormalized2D(EmbarkLocation - StopLocation);
+	}
+
+	const float MaxBackUpDistance = RequiredClearance * 3.0f;
+
+	for (float BackUpDistance = 16.0f; BackUpDistance <= MaxBackUpDistance; BackUpDistance += 16.0f)
+	{
+		for (int i = 0; i < 8; i++)
 		{
-			OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
-			return true;
+			const float Angle = SearchAngles[i] * (M_PI / 180.0f);
+			const Vector CheckDirection = Vector((BackUpDirection.x * cosf(Angle)) - (BackUpDirection.y * sinf(Angle)), (BackUpDirection.x * sinf(Angle)) + (BackUpDirection.y * cosf(Angle)), 0.0f);
+			const Vector CheckLocation = EmbarkLocation + (CheckDirection * BackUpDistance);
+
+			if (IsInPlatformPath(Platform, CheckLocation, RequiredClearance)) { continue; }
+
+			// Make sure we can actually walk there
+			const Vector NavLocation = AIMESH_TraceNavLine(&NavProfile, EmbarkLocation, CheckLocation);
+
+			if (!vIsZero(NavLocation) && vDist2DSq(NavLocation, CheckLocation) < sqrf(4.0f)) { return NavLocation; }
 		}
+	}
 
-		AvHAIMoveTask NewDestinationTask;
+	// Nowhere to back up to, so this will have to do
+	return EmbarkLocation;
+}
 
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+bool AvHAIMoveComponent::WaitForPlatformMove(AvHAIPath* Path, const DynamicMapObject* Platform)
+{
+	if (!Path || !Path->IsValidPath() || !Platform || !Platform->IsValid()) { return false; }
 
-		const bool bSuccess = AINAV_AddMoveMovementTask(ActiveNavProfile, FromLocation, CurrentPathNode->FromLocation, nullptr, NewDestinationTask, CurrentPathNode);
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
 
-		if (bSuccess)
-		{
-			AddMovementTask(NewDestinationTask);
-			return true;
-		}
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
 
-		return bSuccess;
+	const bool bInTheWay = IsInPlatformPath(Platform, OwningAIPlayer->GetBottomOfHitbox(), OwningAIPlayer->GetPlayerRadius() + kPlatformClearance);
+
+	// This could be a little way back from the embark point, if standing there would put us in the way of the platform
+	const Vector WaitLocation = GetPlatformWaitLocation(Platform, CurrentPathNode->FromLocation);
+
+	if (OwningAIPlayer->IsAtLocation(WaitLocation) || (!bInTheWay && OwningAIPlayer->IsAtLocation(CurrentPathNode->FromLocation)))
+	{
+		OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+		return true;
+	}
+
+	AvHAIMoveTask NewDestinationTask;
+
+	const bool bSuccess = AINAV_AddMoveMovementTask(&NavProfile, UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict), WaitLocation, nullptr, NewDestinationTask, CurrentPathNode);
+
+	if (bSuccess)
+	{
+		AddMovementTask(NewDestinationTask);
+		return true;
+	}
+
+	// We could be hanging over the edge and not on the nav mesh, so don't just stand there and get squished
+	if (bInTheWay)
+	{
+		return MoveToWithoutNav(WaitLocation) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 	}
 
 	return false;
@@ -5008,7 +5060,8 @@ bool AvHAIMoveComponent::IsMovementTaskComplete(const AvHAIMoveTask* Task)
 					const Vector PlatformMinPosition = NextStop->StopLocation - (PlatformRef->Edict->v.size * 0.5f);
 					const Vector PlatformMaxPosition = NextStop->StopLocation + (PlatformRef->Edict->v.size * 0.5f);
 
-					const bool bInTheWay = vPointOverlaps2D(Task->TaskLocation, PlatformMinPosition, PlatformMaxPosition);
+					const bool bInTheWay = vPointOverlaps2D(Task->TaskLocation, PlatformMinPosition, PlatformMaxPosition)
+						|| IsInPlatformPath(PlatformRef, Task->TaskLocation, OwningAIPlayer->GetPlayerRadius() + kPlatformClearance);
 
 					if (bInTheWay)
 					{
@@ -5101,9 +5154,39 @@ bool AvHAIMoveComponent::IsUseMovementTaskComplete(const AvHAIMoveTask* Task)
 	{
 		if (Task->RelatedPathData.IsValidMove())
 		{
+			// For platforms, we have special logic to determine if we still need to trigger it, and whether a better option is available to us (e.g. a trigger on the platform itself)
 			if (Task->RelatedPathData.HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
 			{
-				return !AIMAP_PlatformNeedsActivating(Task->NavProfile, TriggerTargetObjectHandle, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation);
+				if (!AIMAP_PlatformNeedsActivating(Task->NavProfile, TriggerTargetObjectHandle, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation))
+				{
+					return true;
+				}
+
+				// Check now if we have a more suitable trigger to work with
+				const DynamicMapObjectStop* CurrentStop = TriggerTargetObject->GetCurrentStop();
+
+				if (!CurrentStop) { return false; }
+
+				DynamicMapObjectStop EmbarkStop;
+				DynamicMapObjectStop DisembarkStop;
+
+				const bool bFoundStops = AIMAP_GetDesiredPlatformStops(TriggerTargetObjectHandle, Task->RelatedPathData.FromLocation, Task->RelatedPathData.ToLocation, EmbarkStop, DisembarkStop);
+
+				if (!bFoundStops) { return false; }
+
+				if (vDist3DSq(CurrentStop->StopLocation, EmbarkStop.StopLocation) > sqrf(10.0f)) { return false; }
+
+				const DynamicMapObjectHandle CurrentTriggerHandle = AIMAP_GetDynamicObjectByEdict(Task->TaskTarget);
+
+				const DynamicMapObject* CurrentTriggerRef = CurrentTriggerHandle.GetObjectRef();
+
+				if (!CurrentTriggerRef) { return false; }
+
+				const DynamicMapObjectHandle NewTrigger = AIMAP_GetTriggerReachableFromPlatform(TriggerTargetObjectHandle, Task->RelatedPathData.FromLocation.z + 32.0f, EmbarkStop.StopLocation);
+
+				const DynamicMapObject* NewTriggerRef = NewTrigger.GetObjectRef();
+
+				return (NewTriggerRef && NewTriggerRef != CurrentTriggerRef);
 			}
 		}
 

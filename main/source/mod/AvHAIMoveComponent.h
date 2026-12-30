@@ -285,6 +285,16 @@ struct AvHAIMoveComponent
 	bool NewSkulkClimbDownLadderMove(AvHAIPath* Path);
 	bool NewPlatformMove(AvHAIPath* Path);
 	bool NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Platform);
+
+	// Waits for the platform to arrive at a safe distance, backing up first if we're in the way of it
+	bool WaitForPlatformMove(AvHAIPath* Path, const DynamicMapObject* Platform);
+
+	// Will the platform hit someone standing here on its way to the next stop? Clearance is how far to stay away from it, measured from the centre of the player.
+	bool IsInPlatformPath(const DynamicMapObject* Platform, const Vector& FootLocation, float Clearance) const;
+
+	// Where to wait for the platform. This is the embark point, or the closest place to it which is out of the platform's way.
+	Vector GetPlatformWaitLocation(const DynamicMapObject* Platform, const Vector& EmbarkLocation) const;
+
 	bool NewRidePlatformMove(AvHAIPath* Path, const edict_t* Platform, const Vector& DesiredStop);
 	bool NewPhaseGateMove(AvHAIPath* Path);
 	bool NewLeapMove(AvHAIPath* Path);
