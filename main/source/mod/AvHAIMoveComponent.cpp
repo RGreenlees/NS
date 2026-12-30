@@ -8,12 +8,28 @@
 #include "AvHAIPlayerManager.h"
 
 static constexpr float kLeapImpulse = 500.0f; // Impulse applied to the skulk when leaping
-static constexpr float kBlinkImpulse = 255.0f; // We use a high value for blink since you can technically keep blinking to go really far
+static constexpr float kBlinkImpulse = 225.0f; // Impulse applied to the fade each time it blinks
 static constexpr float kMaxBlockedByIdleObjectTime = 5.0f; // How long to be stuck behind an idle map object before activating it remotely. Must be less than the 10s it takes to suicide
 static constexpr float kMaxBlockedByPreparingObjectTime = 20.0f; // As above, but for an object which has been triggered and hasn't moved yet
 static constexpr float kMaxClimbAbortTime = 5.0f; // How long to wait to land after letting go of a wall, before giving up and finding a new path anyway
 
 static constexpr float kPlatformClearance = 8.0f; // How much space to leave between us and a moving platform while we wait for it
+
+// Settings for leaping and blinking to get around faster (see PerformTravelLeap)
+static constexpr float kTravelJumpSpeed = 268.0f; // Upwards speed when jumping. Leaping and blinking off the ground also includes a jump
+static constexpr float kTravelGravity = 800.0f; // Gravity that applies to players
+static constexpr float kTravelMaxLandingSpeedFactor = 1.7f; // Jumping cuts our speed to this many times our max speed. Must match BUNNYJUMP_MAX_SPEED_FACTOR
+static constexpr float kTravelMinHopSpeedFactor = 1.15f; // Keep hopping when we land if we're going at least this many times faster than our max speed
+static constexpr float kTravelMinLeapSpeedFactor = 0.75f; // Get up to at least this much of our max speed before leaping. The leap adds to it, so a standing start is a waste
+static constexpr float kTravelEnergyReserve = 0.5f; // How much energy to save for combat. Lower this to leap more, raise it to arrive with more energy
+static constexpr float kTravelMinLeapTime = 0.4f; // Leaps which give us less than this many seconds of extra speed aren't worth the energy
+static constexpr float kTravelMinHopTime = 0.25f; // Don't bother hopping if we'd land sooner than this (e.g. low ceilings)
+static constexpr float kTravelMaxAirTime = 1.2f; // If we'd be in the air for longer than this then we're probably about to go off a ledge
+static constexpr float kTravelCheckInterval = 0.1f; // How long to wait before checking again if there wasn't room to leap
+static constexpr float kTravelTurnRate = 6.28f; // How sharply to turn in mid-air, in radians per second. Roughly what a good player can do by air strafing
+static constexpr float kTravelBrakeRate = 2000.0f; // How quickly to slow down in mid-air if we're going too fast to make a turn
+static constexpr float kTravelNodeRadius = 24.0f; // How close to get to each path node before heading for the next, when predicting where a leap will take us
+static constexpr float kTravelMaxLandingOffset = 64.0f; // How far from the path we're allowed to land
 
 // Settings for "blind" moving without the nav mesh (see MoveToWithoutNav)
 static constexpr int kMaxBlindMoveTracesPerFrame = 450; // How many traces all bots can use between them each frame. Raise this to find routes faster, lower it if the frame rate suffers
@@ -745,6 +761,274 @@ bool AvHAIMoveComponent::PerformLeapMove(const Vector& TargetPoint)
 	}
 
 	return true;
+}
+
+// Turns the velocity towards the target after a leap, without losing any speed unless we're going too fast to make the turn
+static Vector ComputeTravelLeapVelocity(const Vector& Location, const Vector& Velocity, const Vector& TargetPoint, float MaxSpeed, float DeltaTime)
+{
+	const float CurrentSpeed = vSize2D(Velocity);
+	const float DistToTarget = vDist2D(Location, TargetPoint);
+
+	if (CurrentSpeed < 1.0f || DistToTarget < 1.0f) { return Velocity; }
+
+	const Vector CurrentDir = vGetNormalized2D(Velocity);
+	const Vector TargetDir = vGetNormalized2D(TargetPoint - Location);
+
+	const float CrossZ = (CurrentDir.x * TargetDir.y) - (CurrentDir.y * TargetDir.x);
+	const float AngleToTarget = atan2f(CrossZ, vDotProduct2D(CurrentDir, TargetDir));
+
+	const float MaxTurn = kTravelTurnRate * DeltaTime;
+	const float TurnAngle = clampf(AngleToTarget, -MaxTurn, MaxTurn);
+
+	// The faster we go, the wider we turn. If we'd end up circling around the target then slow down just enough to reach it
+	const float TurnSharpness = (fabsf(AngleToTarget) < (MATH_PI * 0.5f)) ? fabsf(sinf(AngleToTarget)) : 1.0f;
+	const float MaxTurningSpeed = (kTravelTurnRate * DistToTarget) / fmaxf(2.0f * TurnSharpness, 0.01f);
+
+	float NewSpeed = CurrentSpeed;
+
+	if (CurrentSpeed > MaxTurningSpeed)
+	{
+		const float MinSpeed = fminf(CurrentSpeed, MaxSpeed);
+		NewSpeed = fmaxf(fmaxf(MaxTurningSpeed, MinSpeed), CurrentSpeed - (kTravelBrakeRate * DeltaTime));
+	}
+
+	Vector NewVelocity = ZERO_VECTOR;
+	NewVelocity.x = ((CurrentDir.x * cosf(TurnAngle)) - (CurrentDir.y * sinf(TurnAngle))) * NewSpeed;
+	NewVelocity.y = ((CurrentDir.x * sinf(TurnAngle)) + (CurrentDir.y * cosf(TurnAngle))) * NewSpeed;
+	NewVelocity.z = Velocity.z;
+
+	return NewVelocity;
+}
+
+int32 AvHAIMoveComponent::GetTravelLeapFinalNode(const AvHAIPath* Path) const
+{
+	int32 FinalNode = -1;
+
+	for (int32 i = Path->CurrentNodeIndex; i < (int32)Path->PathNodes.size(); i++)
+	{
+		const AvHAIPathNode* ThisNode = &Path->PathNodes[i];
+
+		if (!ThisNode->IsValidMove()) { break; }
+
+		// We need to be on the ground and under control for anything which isn't a simple ground move
+		if (ThisNode->MovementFlag != EAINavMovementFlag::NAV_FLAG_WALK && ThisNode->MovementFlag != EAINavMovementFlag::NAV_FLAG_CROUCH) { break; }
+
+		// Fades need to slow down to enter a vent (but not to leave one), everyone else who can leap is small enough already
+		if (IsPlayerFade(OwningAIPlayer->Edict) && i > Path->CurrentNodeIndex
+			&& ThisNode->MovementArea == EAINavArea::NAV_AREA_CROUCH && Path->PathNodes[i - 1].MovementArea != EAINavArea::NAV_AREA_CROUCH) { break; }
+
+		FinalNode = i;
+	}
+
+	return FinalNode;
+}
+
+float AvHAIMoveComponent::GetTravelLeapRunway(const AvHAIPath* Path) const
+{
+	const int32 FinalNode = GetTravelLeapFinalNode(Path);
+
+	if (FinalNode < 0) { return 0.0f; }
+
+	float Runway = vDist2D(OwningAIPlayer->GetLocation(), Path->PathNodes[Path->CurrentNodeIndex].ToLocation);
+
+	for (int32 i = Path->CurrentNodeIndex + 1; i <= FinalNode; i++)
+	{
+		Runway += vDist2D(Path->PathNodes[i].FromLocation, Path->PathNodes[i].ToLocation);
+	}
+
+	return Runway;
+}
+
+bool AvHAIMoveComponent::FindTravelLeapLanding(const AvHAIPath* Path, const Vector& LaunchVelocity, bool bIsCrawling, float& OutAirTime, float& OutDistance) const
+{
+	OutAirTime = 0.0f;
+	OutDistance = 0.0f;
+
+	const int32 FinalNode = GetTravelLeapFinalNode(Path);
+
+	if (FinalNode < 0) { return false; }
+
+	const float TimeStep = 0.05f;
+	const float MaxSpeed = OwningAIPlayer->Edict->v.maxspeed;
+
+	int32 CurrentNode = Path->CurrentNodeIndex;
+	Vector Location = OwningAIPlayer->GetLocation();
+	Vector Velocity = LaunchVelocity;
+
+	while (OutAirTime < kTravelMaxAirTime)
+	{
+		if (vDist2DSq(Location, Path->PathNodes[CurrentNode].ToLocation) < sqrf(kTravelNodeRadius))
+		{
+			// We'd reach the end, or something we need to be on the ground for, before we've landed.
+			// Overshooting our destination doesn't matter in a vent, as there isn't far to go and it's still quicker than crawling
+			if (CurrentNode >= FinalNode) { return bIsCrawling && FinalNode == (int32)Path->PathNodes.size() - 1; }
+
+			CurrentNode++;
+		}
+
+		const AvHAIPathNode* ThisNode = &Path->PathNodes[CurrentNode];
+
+		Velocity = ComputeTravelLeapVelocity(Location, Velocity, ThisNode->ToLocation, MaxSpeed, TimeStep);
+
+		Vector NextLocation = Location + (Velocity * TimeStep);
+		NextLocation.z -= 0.5f * kTravelGravity * sqrf(TimeStep);
+
+		TraceResult HitResult;
+		bool bHitStructure = false;
+
+		// We're always crouched in mid-air, so everyone uses the small hull
+		const bool bHitSomething = AINAV_TraceMovementSegment(Location, NextLocation, head_hull, OwningAIPlayer->Edict->v.pContainingEntity, HitResult, bHitStructure);
+
+		if (bHitStructure || HitResult.fStartSolid || HitResult.fAllSolid) { return false; }
+
+		OutDistance += vDist2D(Location, HitResult.vecEndPos);
+		Location = HitResult.vecEndPos;
+
+		if (!bHitSomething)
+		{
+			Velocity.z -= kTravelGravity * TimeStep;
+			OutAirTime += TimeStep;
+			continue;
+		}
+
+		OutAirTime += TimeStep * HitResult.flFraction;
+
+		if (HitResult.vecPlaneNormal.z >= 0.7f)
+		{
+			// We've landed, make sure it's still somewhere on our path
+			const Vector NearestPoint = vClosestPointOnLine(ThisNode->FromLocation, ThisNode->ToLocation, Location);
+
+			return vDist2DSq(NearestPoint, Location) < sqrf(kTravelMaxLandingOffset) && fabsf(NearestPoint.z - Location.z) < kTravelMaxLandingOffset;
+		}
+
+		// Hit a wall, which would stop us dead. In a vent, the walls keep us on course and we'd only be crawling otherwise, so it's fine as long as we get somewhere first
+		if (HitResult.vecPlaneNormal.z > -0.7f) { return bIsCrawling && OutDistance >= UTIL_MetresToGoldSrcUnits(1.0f); }
+
+		// Bumped our head. This doesn't slow us down, but we'll land sooner
+		Velocity.z = 0.0f;
+		Location.z -= 1.0f;
+		OutAirTime += 0.01f; // Makes sure we can't get stuck here
+	}
+
+	return false;
+}
+
+void AvHAIMoveComponent::PerformTravelLeap(const AvHAIPath* Path)
+{
+	if (!OwningAIPlayer->CanLeap() || OwningAIPlayer->IsOnLadder()) { return; }
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (!CurrentPathNode) { return; }
+
+	const edict_t* Edict = OwningAIPlayer->Edict;
+	const bool bIsSkulk = IsPlayerSkulk(Edict);
+	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
+	const bool bIsCrawling = !bIsSkulk && CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH;
+	const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
+
+	if (bIsOnGround && vSize2D(OwningAIPlayer->GetVelocity()) <= Edict->v.maxspeed * 1.05f)
+	{
+		bIsTravelLeaping = false;
+	}
+
+	if (bIsTravelLeaping)
+	{
+		// We do this on the ground too, as we can land fast enough to slide straight past a corner
+		NextFrameMovementInput.VelocityOverride = ComputeTravelLeapVelocity(OwningAIPlayer->GetLocation(), OwningAIPlayer->GetVelocity(), CurrentPathNode->ToLocation, Edict->v.maxspeed, gpGlobals->frametime);
+	}
+
+	if (bIsTravelLeaping && !bIsOnGround)
+	{
+		// Shrinks the hitbox for a fade, and stops a skulk sticking to walls and losing their speed
+		NextFrameMovementInput.bShouldCrouch = true;
+		NextTravelLeapCheckTime = 0.0f;
+	}
+
+	const Vector vForward = vGetNormalized2D(CurrentPathNode->ToLocation - OwningAIPlayer->GetLocation());
+	const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
+	const float MaxSpeed = Edict->v.maxspeed;
+	const float ForwardSpeed = vDotProduct2D(CurrentVelocity, vForward);
+
+	// If we're mostly going the right way already then we can line up with the path without losing any speed
+	const float CurrentSpeed = (ForwardSpeed > vSize2D(CurrentVelocity) * 0.7f) ? vSize2D(CurrentVelocity) : fmaxf(ForwardSpeed, 0.0f);
+
+	// Both leaping and hopping count as a jump, which limits how much speed we can carry over from the last one
+	const float JumpSpeed = fminf(CurrentSpeed, MaxSpeed * kTravelMaxLandingSpeedFactor);
+	const float LeapImpulse = bIsSkulk ? kLeapImpulse : kBlinkImpulse;
+	const float LeapSpeed = fminf(JumpSpeed + LeapImpulse, MaxSpeed * BALANCE_VAR(kAirspeedMultiplier));
+
+	// Don't switch weapon or change where we're looking if we're nearly there already
+	const float MinRunway = bIsCrawling ? UTIL_MetresToGoldSrcUnits(1.0f) : (LeapSpeed * kTravelMinLeapTime);
+
+	const bool bWantsToLeap = GetPlayerEnergy(Edict) >= GetEnergyCostForWeapon(LeapWeaponId) + kTravelEnergyReserve
+		&& GetTravelLeapRunway(Path) >= MinRunway;
+
+	if (bWantsToLeap)
+	{
+		// Get ready while we're still in mid-air, so we can go again the moment we land. We look straight ahead so all of the speed takes us forwards
+		NextFrameMovementInput.RequiredMovementWeapon = LeapWeaponId;
+		NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetEyePosition() + (vForward * 1000.0f);
+	}
+
+	if (!bIsOnGround || gpGlobals->time < NextTravelLeapCheckTime) { return; }
+
+	const Vector AimDirection = OwningAIPlayer->GetAimDirection();
+
+	const bool bReadyToLeap = bWantsToLeap
+		&& OwningAIPlayer->GetCurrentWeapon() == LeapWeaponId
+		&& Edict->v.fuser4 == 0.0f // Still recovering from the last leap if not 0
+		&& (bIsCrawling || CurrentSpeed >= MaxSpeed * kTravelMinLeapSpeedFactor)
+		&& fabsf(AimDirection.z) < 0.2f
+		&& vDotProduct2D(vGetNormalized2D(AimDirection), vForward) > 0.96f;
+
+	const float MinHopSpeed = MaxSpeed * (bIsCrawling ? 0.5f : kTravelMinHopSpeedFactor);
+	const bool bReadyToHop = CurrentSpeed >= MinHopSpeed;
+
+	if (!bReadyToLeap && !bReadyToHop) { return; }
+
+	float AirTime = 0.0f;
+	float Distance = 0.0f;
+	int TravelButton = 0;
+
+	if (bReadyToLeap && FindTravelLeapLanding(Path, (vForward * LeapSpeed) + (UP_VECTOR * kTravelJumpSpeed), bIsCrawling, AirTime, Distance))
+	{
+		// Is it worth the energy? A leap only helps until we land, so we want to cover a good bit more ground than running would.
+		// Vents are too low to spend much time in the air, but crawling is so slow that a fade should always blink if they have the energy
+		const float ExtraDistance = Distance - (MaxSpeed * AirTime);
+
+		if (ExtraDistance >= LeapImpulse * kTravelMinLeapTime || bIsCrawling)
+		{
+			TravelButton = IN_ATTACK2;
+		}
+	}
+
+	if (TravelButton == 0 && bReadyToHop && FindTravelLeapLanding(Path, (vForward * JumpSpeed) + (UP_VECTOR * kTravelJumpSpeed), bIsCrawling, AirTime, Distance))
+	{
+		// Can't leap, but if we jump the moment we land then we don't lose our speed to friction
+		if (bIsCrawling || (AirTime >= kTravelMinHopTime && Distance > MaxSpeed * AirTime))
+		{
+			TravelButton = IN_JUMP;
+		}
+	}
+
+	if (TravelButton == 0)
+	{
+		// Not enough room, so just run for now
+		NextTravelLeapCheckTime = gpGlobals->time + kTravelCheckInterval;
+		return;
+	}
+
+	if (CurrentSpeed > 1.0f)
+	{
+		Vector NewVelocity = vForward * CurrentSpeed;
+		NewVelocity.z = CurrentVelocity.z;
+		NextFrameMovementInput.VelocityOverride = NewVelocity;
+	}
+
+	NextFrameMovementInput.Button |= TravelButton;
+	NextFrameMovementInput.bShouldCrouch = true;
+	bIsTravelLeaping = true;
 }
 
 bool AvHAIMoveComponent::NewLeapMove(AvHAIPath* Path)
@@ -1720,34 +2004,13 @@ bool AvHAIMoveComponent::NewGroundMove(AvHAIPath* Path)
 
 	const bool bMovementBlocked = !OwningAIPlayer->QuickMovementTrace(EAIMovementTraceType::LOWER_CENTER, vForward, /* Point trace? */ false);
 
-	if (!bMovementBlocked)
+	// If we're already in mid-air then always keep control of it, even if we're brushing against something
+	if (!bMovementBlocked || bIsTravelLeaping)
 	{
-		if (OwningAIPlayer->CanLeap())
-		{
-			const bool bIsSkulk = IsPlayerSkulk(OwningAIPlayer->Edict);
-			const EAIWeaponId LeapWeaponId = bIsSkulk ? EAIWeaponId::WEAPON_SKULK_LEAP : EAIWeaponId::WEAPON_FADE_BLINK;
-
-			float LeapDist = (IsPlayerSkulk(Edict)) ? UTIL_MetresToGoldSrcUnits(5.0f) : UTIL_MetresToGoldSrcUnits(2.0f);
-
-			if (IsPlayerFade(Edict) && CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
-			{
-				LeapDist = UTIL_MetresToGoldSrcUnits(1.0f);
-			}
-
-			if (vDist2DSq(CurrentPos, CurrentPathNode->ToLocation) >= sqrf(LeapDist))
-			{
-				const float LeapWeaponEnergyCost = GetEnergyCostForWeapon(LeapWeaponId);
-				const float RequiredEnergy = (LeapWeaponEnergyCost + 0.1f); // Make sure we have a reasonable amount of energy left in case we're in combat
-
-				if (GetPlayerEnergy(Edict) >= RequiredEnergy)
-				{
-					PerformLeapMove(CurrentPathNode->ToLocation);
-				}
-			}
-		}
-
-		return true;
+		PerformTravelLeap(Path);
 	}
+
+	if (!bMovementBlocked) { return true; }
 
 	const Vector BottomOfHitbox = OwningAIPlayer->GetBottomOfHitbox();
 

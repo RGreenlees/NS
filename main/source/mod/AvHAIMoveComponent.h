@@ -201,6 +201,9 @@ struct AvHAIMoveComponent
 
 	AvHAIMovementInput NextFrameMovementInput;
 
+	bool bIsTravelLeaping = false; // Are we still carrying speed from a leap, blink or hop in PerformTravelLeap?
+	float NextTravelLeapCheckTime = 0.0f; // When to next check if there is room to leap, if there wasn't last time
+
 	Vector LastOpenSpace = g_vecZero;
 
 	const edict_t* BlockedByObject = nullptr; // The dynamic map object currently stopping us from progressing along our path
@@ -260,6 +263,20 @@ struct AvHAIMoveComponent
 	// This function will make a skulk or fade leap/blink towards the target point.
 	// It will also manipulate their velocity to ensure they land cleanly at the target and don't overshoot or fly off-course
 	bool PerformLeapMove(const Vector& TargetPoint);
+
+	// Makes a skulk or fade leap/blink along the path to get around faster, if there is room and energy to spare. This is optional: if it does nothing then the bot just runs.
+	// Unlike PerformLeapMove, it isn't trying to land on an exact spot. It keeps as much speed as possible, and hops when landing so the speed isn't lost to friction.
+	void PerformTravelLeap(const AvHAIPath* Path);
+
+	// How far along the path can we stay in mid-air? Returns the index of the last simple ground move before something trickier, or -1 if there aren't any.
+	int32 GetTravelLeapFinalNode(const AvHAIPath* Path) const;
+
+	// How far is left to go along the path until the end of the above node?
+	float GetTravelLeapRunway(const AvHAIPath* Path) const;
+
+	// Predicts where we'd land if we jumped or leapt right now and followed the path in mid-air. Returns false if we'd hit a wall, or land somewhere we shouldn't.
+	// bIsCrawling makes it less fussy, for fades in vents. Crawling is so slow that even bumping into the walls is quicker.
+	bool FindTravelLeapLanding(const AvHAIPath* Path, const Vector& LaunchVelocity, bool bIsCrawling, float& OutAirTime, float& OutDistance) const;
 
 	EAINavMoveResult FollowPath(AvHAIPath* Path);
 	bool NextMove(AvHAIPath* Path);
@@ -367,6 +384,8 @@ struct AvHAIMoveComponent
 		MovementTasks.clear();
 		BlockedByObject = nullptr;
 		ClimbAbortedTime = 0.0f;
+		bIsTravelLeaping = false;
+		NextTravelLeapCheckTime = 0.0f;
 		BlindMove.Reset();
 	}
 
