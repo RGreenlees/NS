@@ -609,6 +609,12 @@ static bool AIMESH_AddOffMeshConnectionInternal(EAINavMeshIndex TargetNavMesh, V
 	UTIL_VecGoldSrcToDetour(ProjectedStart, ConvProjectedStart);
 	UTIL_VecGoldSrcToDetour(ProjectedEnd, ConvProjectedEnd);
 
+	// Nav files mark lifts as normal walking areas, which makes them look just as quick as walking or dropping down. Give them their own area so we can account for the wait
+	if (EnumHasAnyFlags(flags, EAINavMovementFlag::NAV_FLAG_PLATFORM) && area == EAINavArea::NAV_AREA_WALK)
+	{
+		area = EAINavArea::NAV_AREA_PLATFORM;
+	}
+
 	dtOffMeshConnectionRef dtRef = 0;
 	NewConnectionDef.ConnectionRef = 0;
 

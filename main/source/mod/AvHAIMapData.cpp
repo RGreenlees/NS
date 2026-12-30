@@ -1226,6 +1226,41 @@ void AIMAP_SetDynamicObjectStatus(DynamicMapObject* Object, EAIDynamicMapObjectS
 	}
 }
 
+static bool AIMAP_DoConnectionPointsMatch(const NavOffMeshConnection* Connection, const Vector& StartPoint, const Vector& EndPoint, float MaxDist)
+{
+	return vDist2DSq(Connection->FromLocation, StartPoint) < sqrf(MaxDist)
+		&& vDist2DSq(Connection->ToLocation, EndPoint) < sqrf(MaxDist)
+		&& fabsf(Connection->FromLocation.z - StartPoint.z) < max_ai_jump_height
+		&& fabsf(Connection->ToLocation.z - EndPoint.z) < max_ai_jump_height;
+}
+
+bool AIMAP_CanRideObjectInsteadOfFalling(const DynamicMapObject* Object, const NavOffMeshConnection* FallConnection)
+{
+	if (!Object || !Object->IsValid() || !Object->IsRideablePlatformType() || !FallConnection) { return false; }
+
+	if (!FallConnection->HasDefaultFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_FATALFALL)) { return false; }
+
+	const NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(FallConnection->NavMeshIndex);
+
+	if (!FoundMesh) { return false; }
+
+	// The lift needs to get on and off at roughly the same places as the fall for it to be a like-for-like replacement
+	const float MaxDist = Object->Edict->v.size.Length2D() + 64.0f;
+
+	for (auto it = FoundMesh->MeshConnectionHandles.begin(); it != FoundMesh->MeshConnectionHandles.end(); it++)
+	{
+		const NavOffMeshConnection* ThisConnection = it->GetConnectionRef();
+
+		if (!ThisConnection || ThisConnection->LinkedObject != Object->Edict || !ThisConnection->HasFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM)) { continue; }
+
+		if (AIMAP_DoConnectionPointsMatch(FallConnection, ThisConnection->FromLocation, ThisConnection->ToLocation, MaxDist)) { return true; }
+
+		if (ThisConnection->bIsBiDirectional && AIMAP_DoConnectionPointsMatch(FallConnection, ThisConnection->ToLocation, ThisConnection->FromLocation, MaxDist)) { return true; }
+	}
+
+	return false;
+}
+
 void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 {
 	if (!Object || !Object->IsValid()) { return; }
@@ -1306,6 +1341,10 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 		else if (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
 		{
 			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_WELD);
+		}
+		else if (AIMAP_CanRideObjectInsteadOfFalling(Object, ThisConnection))
+		{
+			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
 		}
 
 		++it;
@@ -1444,6 +1483,10 @@ void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object)
 			{
 				FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_WELD;
 			}
+		}
+		else if (AIMAP_CanRideObjectInsteadOfFalling(Object, ThisConnection))
+		{
+			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
 		}
 
 		++it;
@@ -2360,6 +2403,21 @@ bool AIMAP_IsOffMeshConnectionAffectedByObject(const DynamicMapObjectHandle& Tes
 
 	if (TestObject->Edict->v.solid == SOLID_NOT) { return false; }
 
+	// For falls and climbs, use the same tests as we do when following the path. A simple box test would think a lowered lift is in the way if it sticks up out of the floor
+	if (Connection->HasDefaultFlag(EAINavMovementFlag::NAV_FLAG_FALL | EAINavMovementFlag::NAV_FLAG_FATALFALL | EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
+	{
+		// Ignore the object when finding the floor, otherwise the result depends on where the object happens to be right now
+		const Vector MoveStart = UTIL_FindFloor(Connection->FromLocation, TestObject->Edict) + Vector(0.0f, 0.0f, 18.0f);
+		const Vector MoveEnd = UTIL_FindFloor(Connection->ToLocation, TestObject->Edict) + Vector(0.0f, 0.0f, 18.0f);
+
+		if (Connection->HasDefaultFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB))
+		{
+			return AIMAP_DoesObjectBlockClimb(TestObject, ObjectPosition, MoveStart, MoveEnd, fmaxf(MoveStart.z, MoveEnd.z));
+		}
+
+		return AIMAP_DoesObjectBlockFall(TestObject, ObjectPosition, MoveStart, MoveEnd);
+	}
+
 	Vector HalfExtents = (TestObject->Edict->v.size * 0.5f);
 
 	const Vector ConnStart = UTIL_FindFloor(Connection->FromLocation) + Vector(0.0f, 0.0f, 18.0f);
@@ -2367,21 +2425,6 @@ bool AIMAP_IsOffMeshConnectionAffectedByObject(const DynamicMapObjectHandle& Tes
 
 	Vector MidPoint = ConnStart + ((ConnEnd - ConnStart) * 0.5f);
 	MidPoint.z = fmaxf(ConnStart.z, ConnEnd.z);
-
-	switch (Connection->DefaultConnectionFlags)
-	{
-		case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
-			MidPoint.x = ConnStart.x;
-			MidPoint.y = ConnStart.y;
-			break;
-		case EAINavMovementFlag::NAV_FLAG_FALL:
-		case EAINavMovementFlag::NAV_FLAG_FATALFALL:
-			MidPoint.x = ConnEnd.x;
-			MidPoint.y = ConnEnd.y;
-			break;
-		default:
-			break;
-	}
 
 	if (vBoxIntersectsAABB(ConnStart, MidPoint, Vector(4.0f, 4.0f, 4.0f), ObjectPosition - HalfExtents, ObjectPosition + HalfExtents))
 	{

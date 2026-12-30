@@ -223,14 +223,14 @@ Vector AvHAIPlayer::GetBottomOfHitbox() const
 {
 	if (FNullEnt(Edict)) { return ZERO_VECTOR; }
 
-	return Vector(Edict->v.origin.x, Edict->v.origin.y, Edict->v.absmin.z);
+	return Vector(Edict->v.origin.x, Edict->v.origin.y, Edict->v.absmin.z + 1.0f);
 }
 
 Vector AvHAIPlayer::GetTopOfHitbox() const
 {
 	if (FNullEnt(Edict)) { return ZERO_VECTOR; }
 
-	return Vector(Edict->v.origin.x, Edict->v.origin.y, Edict->v.absmax.z);
+	return Vector(Edict->v.origin.x, Edict->v.origin.y, Edict->v.absmax.z - 1.0f);
 }
 
 void AvHAIPlayer::DroneThink(float DeltaTime)

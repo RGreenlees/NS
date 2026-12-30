@@ -61,14 +61,6 @@ bool bStructureTraceListModified = false;
 
 namespace
 {
-	struct AIMovementStructureCollision
-	{
-		edict_t* Edict = nullptr;
-		Vector Mins = ZERO_VECTOR;
-		Vector Maxs = ZERO_VECTOR;
-		Vector Axis[3];
-	};
-
 	const std::vector<AIMovementStructureCollision>& AIGetMovementStructureCollisions()
 	{
 		static float LastCacheTime = -1.0f;
@@ -1613,50 +1605,72 @@ void AITAC_LinkStructureToPlayer(const AvHAIBuildableStructure* NewStructure)
 
 }
 
-edict_t* AITAC_GetStructureBlockingTrace(const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict, const edict_t* OnlyEdict)
+bool AITAC_DoesStructureBlockTrace(const AIMovementStructureCollision& StructureCollision, const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict)
 {
+	if (StructureCollision.Edict == IgnoreEdict || !UTIL_IsEdictActive(StructureCollision.Edict) || StructureCollision.Edict->v.solid == SOLID_NOT) { return false; }
+
+	// Don't check for collisions if we're on top of this structure! Hopefully stops the bot bouncing on top of it
+	if (UTIL_IsEdictActive(IgnoreEdict) && StructureCollision.Edict == IgnoreEdict->v.groundentity) { return false; }
+
 	// Match NS_HullForBox: movement uses a cylindrical player radius, reduced
-// to 80%, rather than the engine's rectangular head-hull extents.
+	// to 80%, rather than the engine's rectangular head-hull extents.
 	const float HullOffset = (Hull == point_hull) ? 0.0f : 12.8f;
+
+	const Vector StartOffset = TraceFrom - StructureCollision.Edict->v.origin;
+	const Vector EndOffset = TraceTo - StructureCollision.Edict->v.origin;
+
+	Vector LocalStart;
+	Vector LocalEnd;
+	Vector ExpandedMins = StructureCollision.Mins;
+	Vector ExpandedMaxs = StructureCollision.Maxs;
+
+	for (int i = 0; i < 3; ++i)
+	{
+		const Vector& Axis = StructureCollision.Axis[i];
+
+		LocalStart[i] = vDotProduct(StartOffset, Axis);
+		LocalEnd[i] = vDotProduct(EndOffset, Axis);
+		ExpandedMins[i] -= HullOffset;
+		ExpandedMaxs[i] += HullOffset;
+	}
+
+	if (!vAISegmentIntersectsAABB(LocalStart, LocalEnd, ExpandedMins, ExpandedMaxs)) { return false; }
+
+	if (vPointOverlaps3D(LocalStart, ExpandedMins, ExpandedMaxs))
+	{
+		const Vector StructureCentre = StructureCollision.Edict->v.origin + ((StructureCollision.Edict->v.mins + StructureCollision.Edict->v.maxs) * 0.5f);
+
+		if (vDotProduct(TraceTo - TraceFrom, TraceFrom - StructureCentre) >= 0.0f) { return false; }
+	}
+
+	return true;
+}
+
+int AITAC_GetMovementStructuresNearLocation(const Vector& Location, float MaxRadius, AIMovementStructureCollision* OutStructures, int MaxStructures)
+{
+	int NumStructures = 0;
 
 	for (const AIMovementStructureCollision& StructureCollision : AIGetMovementStructureCollisions())
 	{
-		if (StructureCollision.Edict == IgnoreEdict || !UTIL_IsEdictActive(StructureCollision.Edict) || StructureCollision.Edict->v.solid == SOLID_NOT) { continue; }
+		if (NumStructures >= MaxStructures) { break; }
 
-		// Don't check for collisions if we're on top of this structure! Hopefully stops the bot bouncing on top of it
-		if (UTIL_IsEdictActive(IgnoreEdict) && StructureCollision.Edict == IgnoreEdict->v.groundentity) { continue; }
+		if (!UTIL_IsEdictActive(StructureCollision.Edict)) { continue; }
 
+		if (vDist2DSq(StructureCollision.Edict->v.origin, Location) > sqrf(MaxRadius)) { continue; }
+
+		OutStructures[NumStructures++] = StructureCollision;
+	}
+
+	return NumStructures;
+}
+
+edict_t* AITAC_GetStructureBlockingTrace(const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict, const edict_t* OnlyEdict)
+{
+	for (const AIMovementStructureCollision& StructureCollision : AIGetMovementStructureCollisions())
+	{
 		if (OnlyEdict && StructureCollision.Edict != OnlyEdict) { continue; }
 
-		const Vector StartOffset = TraceFrom - StructureCollision.Edict->v.origin;
-		const Vector EndOffset = TraceTo - StructureCollision.Edict->v.origin;
-
-		Vector LocalStart;
-		Vector LocalEnd;
-		Vector ExpandedMins = StructureCollision.Mins;
-		Vector ExpandedMaxs = StructureCollision.Maxs;
-
-		for (int i = 0; i < 3; ++i)
-		{
-			const Vector& Axis = StructureCollision.Axis[i];
-
-			LocalStart[i] = vDotProduct(StartOffset, Axis);
-			LocalEnd[i] = vDotProduct(EndOffset, Axis);
-			ExpandedMins[i] -= HullOffset;
-			ExpandedMaxs[i] += HullOffset;
-		}
-
-		if (vAISegmentIntersectsAABB(LocalStart, LocalEnd, ExpandedMins, ExpandedMaxs))
-		{
-			if (vPointOverlaps3D(LocalStart, ExpandedMins, ExpandedMaxs))
-			{
-				const Vector StructureCentre = StructureCollision.Edict->v.origin + ((StructureCollision.Edict->v.mins + StructureCollision.Edict->v.maxs) * 0.5f);
-
-				if (vDotProduct(TraceTo - TraceFrom, TraceFrom - StructureCentre) >= 0.0f) { continue; }
-			}
-
-			return StructureCollision.Edict;
-		}
+		if (AITAC_DoesStructureBlockTrace(StructureCollision, TraceFrom, TraceTo, Hull, IgnoreEdict)) { return StructureCollision.Edict; }
 	}
 
 	return NULL;

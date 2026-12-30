@@ -120,7 +120,8 @@ enum class EAINavArea : uint16
 	NAV_AREA_WALLCLIMB = 9,		// Wall Climb
 	NAV_AREA_LADDER = 10,		// Ladder
 	NAV_AREA_DAMAGEFALL = 11,		// Damaging Fall
-	NAV_AREA_DAMAGEJUMP = 12		// Damaging Jump
+	NAV_AREA_DAMAGEJUMP = 12,		// Damaging Jump
+	NAV_AREA_PLATFORM = 13		// Lift or train. Costs more than walking, since the bot has to wait for it
 };
 
 // Area types. Defines the cost of movement through an area and which flag to use
@@ -288,6 +289,8 @@ inline EAINavMovementFlag GetFlagForArea(EAINavArea Area)
 			return EAINavMovementFlag::NAV_FLAG_FALL;
 		case EAINavArea::NAV_AREA_DAMAGEJUMP:
 			return EAINavMovementFlag::NAV_FLAG_JUMP;
+		case EAINavArea::NAV_AREA_PLATFORM:
+			return EAINavMovementFlag::NAV_FLAG_PLATFORM;
 		default:
 			return EAINavMovementFlag::NAV_FLAG_DISABLED;
 	}
@@ -614,6 +617,9 @@ inline void GetAreaName(EAINavArea Area, char* outName)
 		case EAINavArea::NAV_AREA_DAMAGEJUMP:
 			sprintf(outName, "Damaging Jump");
 			break;
+		case EAINavArea::NAV_AREA_PLATFORM:
+			sprintf(outName, "Platform");
+			break;
 		default:
 			sprintf(outName, "Undefined");
 			break;
@@ -661,6 +667,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile0.Filters.setAreaCost(10, 1.0);
 	NewProfile0.Filters.setAreaCost(11, 5.0);
 	NewProfile0.Filters.setAreaCost(12, 5.0);
+	NewProfile0.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile0);
 
 	const EAINavMovementFlag SkulkMovementFlags =
@@ -689,6 +696,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile1.Filters.setAreaCost(10, 1.0);
 	NewProfile1.Filters.setAreaCost(11, 1.0);
 	NewProfile1.Filters.setAreaCost(12, 1.0);
+	NewProfile1.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile1);
 
 	// Gorge agent profile
@@ -711,6 +719,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile2.Filters.setAreaCost(10, 1.0);
 	NewProfile2.Filters.setAreaCost(11, 5.0);
 	NewProfile2.Filters.setAreaCost(12, 5.0);
+	NewProfile2.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile2);
 
 	const EAINavMovementFlag LerkMovementFlags =
@@ -738,6 +747,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile3.Filters.setAreaCost(10, 1.0);
 	NewProfile3.Filters.setAreaCost(11, 1.0);
 	NewProfile3.Filters.setAreaCost(12, 1.0);
+	NewProfile3.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile3);
 
 	const EAINavMovementFlag FadeMovementFlags =
@@ -764,6 +774,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile4.Filters.setAreaCost(10, 1.0);
 	NewProfile4.Filters.setAreaCost(11, 1.0);
 	NewProfile4.Filters.setAreaCost(12, 1.0);
+	NewProfile4.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile4);
 
 	// Onos agent profile
@@ -786,6 +797,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile5.Filters.setAreaCost(10, 1.0);
 	NewProfile5.Filters.setAreaCost(11, 5.0);
 	NewProfile5.Filters.setAreaCost(12, 5.0);
+	NewProfile5.Filters.setAreaCost(13, 3.0);
 	BaseAgentProfiles.push_back(NewProfile5);
 
 	// Buildable space agent profile
@@ -806,6 +818,7 @@ inline void PopulateBaseAgentProfiles()
 	NewProfile6.Filters.setAreaCost(10, 1.0);
 	NewProfile6.Filters.setAreaCost(11, 1.0);
 	NewProfile6.Filters.setAreaCost(12, 1.0);
+	NewProfile6.Filters.setAreaCost(13, 1.0);
 	BaseAgentProfiles.push_back(NewProfile6);
 
 	// Allow everything agent profile
@@ -828,6 +841,7 @@ inline void PopulateBaseAgentProfiles()
 	DefaultProfile.Filters.setAreaCost(10, 1.0);
 	DefaultProfile.Filters.setAreaCost(11, 1.0);
 	DefaultProfile.Filters.setAreaCost(12, 1.0);
+	DefaultProfile.Filters.setAreaCost(13, 1.0);
 	BaseAgentProfiles.push_back(DefaultProfile);
 }
 

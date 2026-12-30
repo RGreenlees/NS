@@ -371,6 +371,17 @@ void						AITAC_OnStructureBeginRecycling(AvHAIBuildableStructure* RecyclingStru
 void						AITAC_OnStructureDestroyed(AvHAIBuildableStructure* DestroyedStructure);
 void						AITAC_LinkStructureToPlayer(const AvHAIBuildableStructure* NewStructure);
 
+// The collision used by player movement for a structure, which is different to the size the engine thinks it is
+struct AIMovementStructureCollision
+{
+	edict_t* Edict = nullptr;
+	Vector Mins = Vector(0.0f, 0.0f, 0.0f);
+	Vector Maxs = Vector(0.0f, 0.0f, 0.0f);
+	Vector Axis[3];
+};
+
+bool						AITAC_DoesStructureBlockTrace(const AIMovementStructureCollision& StructureCollision, const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict = nullptr);
+int							AITAC_GetMovementStructuresNearLocation(const Vector& Location, float MaxRadius, AIMovementStructureCollision* OutStructures, int MaxStructures);
 edict_t*					AITAC_GetStructureBlockingTrace(const Vector& TraceFrom, const Vector& TraceTo, enum_hull Hull, const edict_t* IgnoreEdict = nullptr, const edict_t* OnlyEdict = nullptr);
 
 AvHAIDroppedItem*			AITAC_RegisterNewDroppedItem(CBaseEntity* NewItem, EAIDeployableItemType ItemType);

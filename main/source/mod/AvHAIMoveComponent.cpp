@@ -13,6 +13,33 @@ static constexpr float kMaxBlockedByIdleObjectTime = 5.0f; // How long to be stu
 static constexpr float kMaxBlockedByPreparingObjectTime = 20.0f; // As above, but for an object which has been triggered and hasn't moved yet
 static constexpr float kMaxClimbAbortTime = 5.0f; // How long to wait to land after letting go of a wall, before giving up and finding a new path anyway
 
+// Settings for "blind" moving without the nav mesh (see MoveToWithoutNav)
+static constexpr int kMaxBlindMoveTracesPerFrame = 450; // How many traces all bots can use between them each frame. Raise this to find routes faster, lower it if the frame rate suffers
+static constexpr int kMaxBlindMoveTracesPerBot = 150; // How many of those traces can be used by a single bot, so everyone gets a turn
+static constexpr int kMaxBlindMoveExpansions = 256; // How many places a bot will look at before giving up on finding a route
+static constexpr float kBlindMoveHeuristicScale = 1.25f; // How much to favour getting closer to the destination over finding the shortest route
+static constexpr float kBlindMoveStepSize = 24.0f; // How far apart each step in the route is
+static constexpr float kBlindMoveDirectDistance = 144.0f; // How far ahead to check if we can just go in a straight line
+static constexpr float kBlindMoveDirectCheckInterval = 0.05f; // How often to check if we can go in a straight line
+static constexpr float kBlindMoveClearance = 8.0f; // How much space we'd like either side of us
+static constexpr float kBlindMoveStructureRadius = 256.0f; // How far away to consider structures for each step
+static constexpr float kBlindMoveRetryDelay = 1.0f; // How long to wait before searching again if there was no route
+static constexpr float kMaxBlindMoveStepHeight = 18.0f; // Max height a player can walk up without jumping
+static constexpr float kMaxBlindMoveDrop = 200.0f; // Max height we will drop down blind. Any more than this could really hurt
+static constexpr float kMaxBlindMoveSafeDrop = 800.0f; // As above, but for those who don't take falling damage
+static constexpr float kMaxBlindMoveClimb = 400.0f; // Max height a skulk or fade will try and climb blind
+static constexpr float kMaxBlindMoveStartRaise = 4.0f; // How far to raise our feet to find a clear starting point, in case we've sunk into the floor slightly (e.g. on a lift)
+static constexpr float kMaxBlindMoveStepTime = 2.0f; // How long to spend on a single step before deciding it can't be done
+static constexpr float kMaxBlindMoveClimbTime = 6.0f; // As above, but for climbing
+static constexpr float kMaxBlindMoveStillTime = 1.0f; // How long we can be stationary while going in a straight line before looking for a way around
+
+// Shared by all bots, as they think one after the other
+static constexpr int kMaxBlindMoveStructures = 32;
+static AIMovementStructureCollision BlindMoveNodeStructures[kMaxBlindMoveStructures];
+static int NumBlindMoveNodeStructures = 0;
+static float BlindMoveBudgetTime = -1.0f; // We make this global in case multiple bots are moving blind, so we don't accidentally choke the system.
+static int BlindMoveTracesThisFrame = 0; // Across all the bots currently trying to generate a "blind" path, how many traces have we done this frame? Keeps performance good.
+
 // Computes the exact horizontal velocity needed to land on TargetPosition given current Z and Vz.
 // Returns false if the current vertical trajectory will not reach TargetZ (needs another leap/blink).
 static bool ComputeIdealAirVelocityXY(
@@ -796,8 +823,7 @@ bool AvHAIMoveComponent::NextSwimMove(AvHAIPath* Path)
 
 	if (bCanCrouch)
 	{
-		if (CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_CROUCH)
-			|| CurrentPathNode->MovementArea == EAINavArea::NAV_AREA_CROUCH)
+		if (bCurrentAreaIsCrouch)
 		{
 			NextFrameMovementInput.bShouldCrouch = true;
 		}
@@ -1815,8 +1841,12 @@ bool AvHAIMoveComponent::NewFallMove(AvHAIPath* Path)
 
 	if (!OwningAIPlayer->IsOnGround())
 	{
-		const EAINavArea TargetNavArea = AIMESH_GetNavAreaAtLocation(NavProfile, CurrentPathNode->ToNavMeshLocation);
-		NextFrameMovementInput.bShouldCrouch = (TargetNavArea == EAINavArea::NAV_AREA_CROUCH);
+		if (OwningAIPlayer->CanCrouch())
+		{
+			const EAINavArea TargetNavArea = AIMESH_GetNavAreaAtLocation(NavProfile, CurrentPathNode->ToNavMeshLocation);
+			NextFrameMovementInput.bShouldCrouch = (TargetNavArea == EAINavArea::NAV_AREA_CROUCH);
+		}
+
 		NextFrameMovementInput.DesiredMoveDirection = vBotOrientation;
 		return true;
 	}
@@ -2149,7 +2179,7 @@ bool AvHAIMoveComponent::NewClimbDownLadderMove(AvHAIPath* Path)
 
 	edict_t* Edict = OwningAIPlayer->Edict;
 
-	// Skulks can't use ladders, so they have to climb down the wall instead
+	// Skulks can't use ladders, so they have to climb down the ladder like a wall, which needs its own logic
 	if (IsPlayerSkulk(Edict))
 	{
 		return NewSkulkClimbDownLadderMove(Path);
@@ -2310,16 +2340,18 @@ bool AvHAIMoveComponent::NewSkulkClimbDownLadderMove(AvHAIPath* Path)
 
 	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
 
-	// It's a straight drop to the bottom, so no need to mess around with the ladder at all
+	// It's a straight drop to the bottom, so no need to mess around with the ladder at all. Skulks don't take fall damage so we don't care about the fall at all.
 	if (AINAV_CanFallDownLadder(CurrentPathNode))
 	{
 		const bool bFallSuccess = NewFallMove(Path);
 
-		// Don't stick to the walls on the way down
+		// Ensure wall-sticking is disabled so we just drop
 		NextFrameMovementInput.bShouldCrouch = true;
 
 		return bFallSuccess;
 	}
+
+	// Below logic is for ladders that require a lateral move to get on/off, we can't just drop direct to the bottom.
 
 	edict_t* Edict = OwningAIPlayer->Edict;
 
@@ -2351,7 +2383,7 @@ bool AvHAIMoveComponent::NewSkulkClimbDownLadderMove(AvHAIPath* Path)
 		const float FloorHeightDiff = CollisionBottomLocation.z - CurrentPathNode->ToFloorLocation.z;
 
 		// We've made it to the bottom, so just head to the end point
-		if (fabsf(FloorHeightDiff) <= 18.0f || AINAV_IsPointDirectlyReachable(&NavProfile, CollisionBottomLocation, EndLocation))
+		if (fabsf(FloorHeightDiff) <= 24.0f || AINAV_IsPointDirectlyReachable(&NavProfile, CollisionBottomLocation, EndLocation))
 		{
 			NextFrameMovementInput.DesiredMoveDirection = EndDir;
 			return true;
@@ -2425,7 +2457,11 @@ bool AvHAIMoveComponent::NewSkulkClimbDownLadderMove(AvHAIPath* Path)
 	}
 
 	NextFrameMovementInput.DesiredMoveDirection = ClimbDir;
-	NextFrameMovementInput.RequiredLookLocation = EyePosition + (ClimbDir * 50.0f) + Vector(0.0f, 0.0f, (HeightAboveEnd > 0.0f) ? -100.0f : 100.0f);
+	NextFrameMovementInput.RequiredLookLocation = EyePosition + (ClimbDir * 50.0f);
+
+	// Look up/down depending on whether we need to move up or down the ladder
+	const float LookZOffset = (HeightAboveEnd > 0.0f) ? -100.0f : 100.0f;
+	NextFrameMovementInput.RequiredLookLocation.z += LookZOffset;
 
 	return true;
 }
@@ -2711,6 +2747,7 @@ bool AvHAIMoveComponent::NewPlatformMove(AvHAIPath* Path)
 		if (bSuccess)
 		{
 			AddMovementTask(NewDestinationTask);
+			return true;
 		}
 
 		return bSuccess;
@@ -2759,7 +2796,7 @@ bool AvHAIMoveComponent::NewBoardPlatformMove(AvHAIPath* Path, const edict_t* Pl
 	}
 	else
 	{
-		return MoveToWithoutNav(UTIL_GetCentreOfEntity(Platform)) == EAINavMoveResult::NAV_MOVE_SUCCESS;
+		return MoveToWithoutNav(GetPlatformStandLocation(Platform)) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 	}
 }
 
@@ -2818,7 +2855,7 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 			// We're a little too close to the edge of the lift, we might fall off. Move to the centre a bit
 			if (DistToEdge < sqrf(PlayerRadius))
 			{
-				return MoveToWithoutNav(LiftPosition) == EAINavMoveResult::NAV_MOVE_SUCCESS;
+				return MoveToWithoutNav(GetPlatformStandLocation(Platform)) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 			}
 		}
 
@@ -2855,7 +2892,7 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 			// We're a little too close to the edge of the lift or are past it, we might fall off. Move to the centre a bit
 			if (DistToCentre > vDist2DSq(NearestEdgePoint, LiftPosition) || DistToEdge < sqrf(PlayerRadius * 2.0f))
 			{
-				return MoveToWithoutNav(LiftPosition) == EAINavMoveResult::NAV_MOVE_SUCCESS;
+				return MoveToWithoutNav(GetPlatformStandLocation(Platform)) == EAINavMoveResult::NAV_MOVE_SUCCESS;
 			}
 		}
 
@@ -2884,7 +2921,7 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 			return true;
 		}
 
-		NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(UTIL_GetCentreOfEntity(Trigger->Edict) - BotLocation);
+		MoveToWithoutNav(UTIL_GetCentreOfEntity(Trigger->Edict));
 
 		return true;
 	}
@@ -2897,7 +2934,7 @@ bool AvHAIMoveComponent::NewRidePlatformMove(AvHAIPath* Path, const edict_t* Pla
 
 		if (DisembarkTrigger.IsValid())
 		{
-			NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(DisembarkPoint - BotLocation);
+			MoveToWithoutNav(DisembarkPoint);
 			return true;
 		}
 	}
@@ -3336,55 +3373,806 @@ EAINavMoveResult AvHAIMoveComponent::MoveTo(const Vector& DesiredLocation)
 			}
 		}
 
-		NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(PathEndPoint - BotLocation);
+		MoveToWithoutNav(PathEndPoint);
 	}
 
 	return (bFoundPath) ? EAINavMoveResult::NAV_MOVE_OFFPATH : EAINavMoveResult::NAV_MOVE_NOPATH;
 }
 
-EAINavMoveResult AvHAIMoveComponent::MoveToWithoutNav(const Vector& DesiredLocation)
+// Returns the location of a blind move step in the world right now, as steps on top of a lift or train travel with it
+static Vector GetBlindMoveWorldLocation(const AvHAIBlindMoveInfo& Info, const Vector& Location, bool bIsOnBase)
 {
-	const Vector CurrentLocation = OwningAIPlayer->GetLocation();
-	const Vector vForward = vGetNormalized2D(DesiredLocation - CurrentLocation);
-	// Same goes for the right vector, might not be the same as the bot's right
-	const Vector vRight = vGetNormalized2D(vCrossProduct(vForward, UP_VECTOR));
+	return (bIsOnBase && !FNullEnt(Info.BaseEdict)) ? Location + (Info.BaseEdict->v.origin - Info.BaseOrigin) : Location;
+}
 
-	const float PlayerRadius = OwningAIPlayer->GetPlayerRadius();
-
-	const bool bBumpLeft = !OwningAIPlayer->QuickMovementTrace(EAIMovementTraceType::ORIGIN_LEFT, vForward, true, PlayerRadius);
-	const bool bBumpRight = !OwningAIPlayer->QuickMovementTrace(EAIMovementTraceType::ORIGIN_RIGHT, vForward, true, PlayerRadius);
-
-	NextFrameMovementInput.DesiredMoveDirection = vForward;
-
-	if (bBumpRight && !bBumpLeft)
+int AvHAIMoveComponent::GetRemainingBlindMoveTraces() const
+{
+	if (BlindMoveBudgetTime != gpGlobals->time)
 	{
-		NextFrameMovementInput.DesiredMoveDirection = NextFrameMovementInput.DesiredMoveDirection - vRight;
+		BlindMoveBudgetTime = gpGlobals->time;
+		BlindMoveTracesThisFrame = 0;
 	}
-	else if (bBumpLeft && !bBumpRight)
-	{
-		NextFrameMovementInput.DesiredMoveDirection = NextFrameMovementInput.DesiredMoveDirection + vRight;
-	}
-	else if (bBumpLeft && bBumpRight)
-	{
-		const bool bSecondBumpLeft = !OwningAIPlayer->QuickMovementTrace(EAIMovementTraceType::ORIGIN_LEFT, -vRight, true, PlayerRadius);
 
-		if (bSecondBumpLeft)
+	const int BotTracesThisFrame = (BlindMove.LastTraceTime == gpGlobals->time) ? BlindMove.TracesThisFrame : 0;
+
+	return imini(kMaxBlindMoveTracesPerFrame - BlindMoveTracesThisFrame, kMaxBlindMoveTracesPerBot - BotTracesThisFrame);
+}
+
+bool AvHAIMoveComponent::BlindMoveTrace(const Vector& FromFeet, const Vector& ToFeet, bool bCrouching, bool bCheckStructures, TraceResult& HitResult)
+{
+	edict_t* Edict = OwningAIPlayer->Edict;
+
+	if (BlindMove.LastTraceTime != gpGlobals->time)
+	{
+		BlindMove.LastTraceTime = gpGlobals->time;
+		BlindMove.TracesThisFrame = 0;
+	}
+
+	BlindMove.TracesThisFrame++;
+	BlindMove.TotalTraces++;
+	BlindMoveTracesThisFrame++;
+
+	if (bCheckStructures)
+	{
+		// Structures use their own collision sizes, which are checked against the lower half of the player like in QuickMovementTrace
+		const Vector StructureOffset = Vector(0.0f, 0.0f, 19.0f);
+
+		for (int i = 0; i < NumBlindMoveNodeStructures; i++)
 		{
-			NextFrameMovementInput.DesiredMoveDirection = NextFrameMovementInput.DesiredMoveDirection + vRight;
+			if (AITAC_DoesStructureBlockTrace(BlindMoveNodeStructures[i], FromFeet + StructureOffset, ToFeet + StructureOffset, head_hull, Edict)) { return false; }
+		}
+	}
+
+	const Vector HullOffset = GetPlayerOriginOffsetFromFloor(Edict, bCrouching);
+	const enum_hull Hull = static_cast<enum_hull>(GetPlayerHullIndex(Edict, bCrouching));
+
+	UTIL_TraceHull(FromFeet + HullOffset, ToFeet + HullOffset, ignore_monsters, Hull, Edict->v.pContainingEntity, &HitResult);
+
+	if (HitResult.flFraction >= 1.0f && !HitResult.fStartSolid && !HitResult.fAllSolid) { return true; }
+
+	if (bCheckStructures && !FNullEnt(HitResult.pHit))
+	{
+		vec3_t CustomMins;
+		vec3_t CustomMaxs;
+
+		// The engine uses the wrong size for structures, so have another go using the slower trace which can see past them
+		if (UTIL_GetStructureCollisionSizeForUser3((AvHUser3)HitResult.pHit->v.iuser3, CustomMins, CustomMaxs))
+		{
+			bool bHitStructure = false;
+			return !AINAV_TraceMovementSegment(FromFeet + HullOffset, ToFeet + HullOffset, Hull, Edict->v.pContainingEntity, HitResult, bHitStructure);
+		}
+	}
+
+	return false;
+}
+
+bool AvHAIMoveComponent::BlindMoveFindFloor(const Vector& Feet, float MaxDrop, bool bCrouching, AvHAIBlindMoveStep& OutStep)
+{
+	TraceResult HitResult;
+
+	if (BlindMoveTrace(Feet, Feet - Vector(0.0f, 0.0f, MaxDrop), bCrouching, false, HitResult)) { return false; }
+
+	if (HitResult.fStartSolid || HitResult.fAllSolid || HitResult.vecPlaneNormal.z < 0.7f) { return false; }
+
+	OutStep.Location = HitResult.vecEndPos - GetPlayerOriginOffsetFromFloor(OwningAIPlayer->Edict, bCrouching);
+	OutStep.bIsOnBase = !FNullEnt(BlindMove.BaseEdict) && HitResult.pHit == BlindMove.BaseEdict;
+
+	return true;
+}
+
+bool AvHAIMoveComponent::BlindMoveOverObstacle(const Vector& FromFeet, const Vector& MoveDelta, float RaiseHeight, float MaxDrop, bool bCrouching, AvHAIBlindMoveStep& OutStep)
+{
+	TraceResult HitResult;
+
+	Vector RaisedFeet = FromFeet + Vector(0.0f, 0.0f, RaiseHeight);
+
+	// Go up as far as we can, forward over the obstacle, and then down to see where we'd land. That way we don't have to scan for the top of the obstacle.
+	if (!BlindMoveTrace(FromFeet, RaisedFeet, bCrouching, false, HitResult))
+	{
+		if (HitResult.fStartSolid || HitResult.fAllSolid) { return false; }
+
+		RaisedFeet = HitResult.vecEndPos - GetPlayerOriginOffsetFromFloor(OwningAIPlayer->Edict, bCrouching);
+	}
+
+	if (!BlindMoveTrace(RaisedFeet, RaisedFeet + MoveDelta, bCrouching, true, HitResult)) { return false; }
+
+	return BlindMoveFindFloor(RaisedFeet + MoveDelta, (RaisedFeet.z - FromFeet.z) + MaxDrop, bCrouching, OutStep);
+}
+
+bool AvHAIMoveComponent::EvaluateBlindMoveStep(const Vector& FromFeet, const Vector& MoveDir, float MoveDistance, bool bGroundMovesOnly, AvHAIBlindMoveStep& OutStep, float& OutCost)
+{
+	const Vector MoveDelta = MoveDir * MoveDistance;
+	edict_t* Edict = OwningAIPlayer->Edict;
+
+	// These lifeforms don't take any falling damage
+	const float MaxDrop = (IsPlayerSkulk(Edict) || IsPlayerLerk(Edict) || IsPlayerFade(Edict)) ? kMaxBlindMoveSafeDrop : kMaxBlindMoveDrop;
+
+	TraceResult HitResult;
+
+	OutStep.MoveType = EAIBlindMoveType::BLIND_MOVE_WALK;
+
+	if (BlindMoveTrace(FromFeet, FromFeet + MoveDelta, false, true, HitResult))
+	{
+		// If there is nowhere to land then jumping or climbing isn't going to help
+		if (!BlindMoveFindFloor(FromFeet + MoveDelta, MaxDrop, false, OutStep)) { return false; }
+
+		const float DropHeight = FromFeet.z - OutStep.Location.z;
+
+		if (DropHeight > kMaxBlindMoveStepHeight * 2.0f)
+		{
+			OutStep.MoveType = EAIBlindMoveType::BLIND_MOVE_FALL;
+		}
+
+		OutCost = MoveDistance + (fmaxf(DropHeight, 0.0f) * 0.5f);
+		return true;
+	}
+
+	const bool bIsSlope = !HitResult.fStartSolid && HitResult.vecPlaneNormal.z >= 0.7f;
+	const float StepHeight = (bIsSlope) ? fmaxf(kMaxBlindMoveStepHeight, MoveDistance * 1.05f) : kMaxBlindMoveStepHeight;
+
+	if (BlindMoveOverObstacle(FromFeet, MoveDelta, StepHeight, MaxDrop, false, OutStep))
+	{
+		OutCost = MoveDistance;
+		return true;
+	}
+
+	const bool bCanCrouch = OwningAIPlayer->CanCrouch();
+
+	if (bCanCrouch)
+	{
+		OutStep.MoveType = EAIBlindMoveType::BLIND_MOVE_CROUCH;
+		OutCost = MoveDistance * 1.5f;
+
+		if (BlindMoveOverObstacle(FromFeet, MoveDelta, 1.0f, kMaxBlindMoveStepHeight * 2.0f, true, OutStep)) { return true; }
+		if (BlindMoveOverObstacle(FromFeet, MoveDelta, kMaxBlindMoveStepHeight, kMaxBlindMoveStepHeight * 2.0f, true, OutStep)) { return true; }
+	}
+
+	if (bGroundMovesOnly) { return false; }
+
+	OutStep.MoveType = EAIBlindMoveType::BLIND_MOVE_JUMP;
+	OutCost = MoveDistance + 60.0f;
+
+	if (BlindMoveOverObstacle(FromFeet, MoveDelta, max_player_normaljump_height, kMaxBlindMoveStepHeight, false, OutStep)) { return true; }
+
+	if (bCanCrouch)
+	{
+		OutCost = MoveDistance + 80.0f;
+
+		if (BlindMoveOverObstacle(FromFeet, MoveDelta, max_player_crouchjump_height, kMaxBlindMoveStepHeight, true, OutStep)) { return true; }
+	}
+
+	// Lerks and jetpackers have a proper flight path-finder, so we only climb the hard way as a skulk or fade
+	if (IsPlayerSkulk(Edict) || IsPlayerFade(Edict))
+	{
+		OutStep.MoveType = EAIBlindMoveType::BLIND_MOVE_CLIMB;
+
+		if (BlindMoveOverObstacle(FromFeet, MoveDelta, kMaxBlindMoveClimb, kMaxBlindMoveStepHeight, false, OutStep))
+		{
+			OutCost = MoveDistance + 40.0f + fmaxf(OutStep.Location.z - FromFeet.z, 0.0f);
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void AvHAIMoveComponent::GatherBlindMoveStructures(const Vector& Location)
+{
+	NumBlindMoveNodeStructures = AITAC_GetMovementStructuresNearLocation(Location, kBlindMoveStructureRadius, BlindMoveNodeStructures, kMaxBlindMoveStructures);
+}
+
+bool AvHAIMoveComponent::IsAtBlindMoveDestination(const Vector& Feet, const Vector& Destination, float MaxDistance) const
+{
+	const float ZDiff = Destination.z - Feet.z;
+
+	// Destination could be at floor level or at the height of a player's origin, depending on who asked
+	return vDist2DSq(Feet, Destination) <= sqrf(MaxDistance) && ZDiff > -36.0f && ZDiff < GetPlayerHeight(OwningAIPlayer->Edict, false) + kMaxBlindMoveStepHeight;
+}
+
+bool AvHAIMoveComponent::FindBlindMoveStart(Vector& Feet)
+{
+	const bool bIsCrouching = OwningAIPlayer->IsCrouching();
+
+	for (float RaiseHeight = 0.0f; RaiseHeight <= kMaxBlindMoveStartRaise; RaiseHeight += 1.0f)
+	{
+		const Vector CheckLocation = Feet + Vector(0.0f, 0.0f, RaiseHeight);
+		TraceResult HitResult;
+
+		BlindMoveTrace(CheckLocation, CheckLocation + Vector(0.0f, 0.0f, 0.1f), bIsCrouching, false, HitResult);
+
+		if (!HitResult.fStartSolid && !HitResult.fAllSolid)
+		{
+			Feet = CheckLocation;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+void AvHAIMoveComponent::CheckDirectBlindMove(const Vector& FootLocation, const Vector& Destination)
+{
+	const Vector MoveDir = vGetNormalized2D(Destination - FootLocation);
+	const float TotalDistance = vDist2D(FootLocation, Destination);
+	const float CheckDistance = fminf(TotalDistance, kBlindMoveDirectDistance);
+
+	BlindMove.LastDirectCheckTime = gpGlobals->time;
+	BlindMove.bDirectMoveClear = false;
+	BlindMove.bDirectMoveStarts = false;
+	BlindMove.bDirectMoveCrouch = false;
+
+	GatherBlindMoveStructures(FootLocation);
+
+	Vector CurrentFeet = FootLocation;
+	float DistanceChecked = 0.0f;
+
+	while (DistanceChecked < CheckDistance - 1.0f)
+	{
+		AvHAIBlindMoveStep NextStep;
+		float StepCost = 0.0f;
+		const float StepDistance = fminf(kBlindMoveStepSize, CheckDistance - DistanceChecked);
+
+		if (!EvaluateBlindMoveStep(CurrentFeet, MoveDir, StepDistance, true, NextStep, StepCost)) { return; }
+
+		// Don't hop off a ledge unless the destination is down there
+		if (NextStep.MoveType == EAIBlindMoveType::BLIND_MOVE_FALL && NextStep.Location.z < Destination.z - 72.0f) { return; }
+
+		if (NextStep.MoveType == EAIBlindMoveType::BLIND_MOVE_CROUCH && DistanceChecked <= kBlindMoveStepSize)
+		{
+			BlindMove.bDirectMoveCrouch = true;
+		}
+
+		BlindMove.bDirectMoveStarts = true;
+		CurrentFeet = NextStep.Location;
+		DistanceChecked += StepDistance;
+	}
+
+	// If this gets us all the way there, then make sure we're not going to be stood above or beneath it
+	BlindMove.bDirectMoveClear = (TotalDistance > kBlindMoveDirectDistance) || IsAtBlindMoveDestination(CurrentFeet, Destination, kBlindMoveStepSize);
+}
+
+void AvHAIMoveComponent::StartBlindMoveSearch(const Vector& FootLocation)
+{
+	BlindMove.State = EAIBlindMoveState::BLIND_STATE_SEARCHING;
+	BlindMove.NumSteps = 0;
+	BlindMove.CurrentStep = 0;
+	BlindMove.NumExpanded = 0;
+	BlindMove.BestNode = 0;
+	BlindMove.ExpandingNode = -1;
+	BlindMove.ExpandingDirection = 0;
+	BlindMove.TotalTraces = 0;
+	BlindMove.SearchFrames = 0;
+	BlindMove.BaseEdict = OwningAIPlayer->Edict->v.groundentity;
+	BlindMove.BaseOrigin = (!FNullEnt(BlindMove.BaseEdict)) ? BlindMove.BaseEdict->v.origin : ZERO_VECTOR;
+
+	AvHAIBlindMoveNode& StartNode = BlindMove.Nodes[0];
+	StartNode = AvHAIBlindMoveNode();
+	StartNode.Step.Location = FootLocation;
+	StartNode.Step.bIsOnBase = !FNullEnt(BlindMove.BaseEdict);
+	StartNode.Heuristic = GetBlindMoveHeuristic(FootLocation, BlindMove.Destination);
+
+	BlindMove.NumNodes = 1;
+}
+
+float AvHAIMoveComponent::GetBlindMoveHeuristic(const Vector& FootLocation, const Vector& Destination) const
+{
+	return vDist2D(FootLocation, Destination) + (fmaxf(fabsf(Destination.z - FootLocation.z) - 36.0f, 0.0f) * 0.5f);
+}
+
+void AvHAIMoveComponent::ProgressBlindMoveSearch()
+{
+	static const Vector SearchDirections[8] = {
+		Vector(1.0f, 0.0f, 0.0f), Vector(0.7071f, 0.7071f, 0.0f), Vector(0.0f, 1.0f, 0.0f), Vector(-0.7071f, 0.7071f, 0.0f),
+		Vector(-1.0f, 0.0f, 0.0f), Vector(-0.7071f, -0.7071f, 0.0f), Vector(0.0f, -1.0f, 0.0f), Vector(0.7071f, -0.7071f, 0.0f)
+	};
+
+	static const int DirectionX[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+	static const int DirectionY[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+
+	bool bIsFinished = false;
+	bool bReachedDestination = false;
+
+	BlindMove.SearchFrames++;
+
+	while (!bIsFinished && GetRemainingBlindMoveTraces() > 0)
+	{
+		int CurrentIndex = -1;
+
+		// Part-way through a node from last frame, so pick up where we left off
+		if (BlindMove.ExpandingNode >= 0)
+		{
+			CurrentIndex = BlindMove.ExpandingNode;
 		}
 		else
 		{
-			NextFrameMovementInput.DesiredMoveDirection = NextFrameMovementInput.DesiredMoveDirection - vRight;
+			float LowestCost = 0.0f;
+
+			for (int i = 0; i < BlindMove.NumNodes; i++)
+			{
+				const AvHAIBlindMoveNode& ThisNode = BlindMove.Nodes[i];
+
+				if (ThisNode.bIsClosed) { continue; }
+
+				// Favour getting closer over finding the perfect route, so we don't waste time looking at everything behind us
+				const float ThisCost = ThisNode.Cost + (ThisNode.Heuristic * kBlindMoveHeuristicScale);
+
+				if (CurrentIndex < 0 || ThisCost < LowestCost)
+				{
+					CurrentIndex = i;
+					LowestCost = ThisCost;
+				}
+			}
+
+			if (CurrentIndex < 0 || BlindMove.NumExpanded >= kMaxBlindMoveExpansions)
+			{
+				bIsFinished = true;
+				break;
+			}
+
+			BlindMove.NumExpanded++;
+			BlindMove.ExpandingNode = CurrentIndex;
+			BlindMove.ExpandingDirection = 0;
+			BlindMove.Nodes[CurrentIndex].bIsClosed = true;
+
+			if (BlindMove.Nodes[CurrentIndex].Heuristic < BlindMove.Nodes[BlindMove.BestNode].Heuristic - 1.0f)
+			{
+				BlindMove.BestNode = CurrentIndex;
+			}
+		}
+
+		const AvHAIBlindMoveNode CurrentNode = BlindMove.Nodes[CurrentIndex];
+		const Vector CurrentFeet = GetBlindMoveWorldLocation(BlindMove, CurrentNode.Step.Location, CurrentNode.Step.bIsOnBase);
+
+		if (IsAtBlindMoveDestination(CurrentFeet, BlindMove.Destination, kBlindMoveStepSize))
+		{
+			BlindMove.BestNode = CurrentIndex;
+			bReachedDestination = true;
+			bIsFinished = true;
+			break;
+		}
+
+		GatherBlindMoveStructures(CurrentFeet);
+
+		while (BlindMove.ExpandingDirection < 8 && GetRemainingBlindMoveTraces() > 0)
+		{
+			const int DirIndex = BlindMove.ExpandingDirection++;
+			const int NewGridX = CurrentNode.GridX + DirectionX[DirIndex];
+			const int NewGridY = CurrentNode.GridY + DirectionY[DirIndex];
+			bool bAlreadyVisited = false;
+
+			// Most neighbours will be ones we've already been through, so rule those out before spending any traces on them
+			for (int i = 0; i < BlindMove.NumNodes; i++)
+			{
+				const AvHAIBlindMoveNode& ThisNode = BlindMove.Nodes[i];
+
+				if (ThisNode.GridX == NewGridX && ThisNode.GridY == NewGridY && ThisNode.bIsClosed && fabsf(ThisNode.Step.Location.z - CurrentNode.Step.Location.z) < kMaxBlindMoveStepHeight)
+				{
+					bAlreadyVisited = true;
+					break;
+				}
+			}
+
+			if (bAlreadyVisited) { continue; }
+
+			const Vector& MoveDir = SearchDirections[DirIndex];
+			const float MoveDistance = (DirIndex % 2 == 0) ? kBlindMoveStepSize : kBlindMoveStepSize * 1.4142f;
+
+			AvHAIBlindMoveStep NewStep;
+			float NewCost = 0.0f;
+
+			if (!EvaluateBlindMoveStep(CurrentFeet, MoveDir, MoveDistance, false, NewStep, NewCost)) { continue; }
+
+			if (IsBlindMoveStepBlocked(NewStep)) { continue; }
+
+			// Discourage hugging the corners of things, as larger players like Onos will get caught on them
+			const Vector ClearanceStart = NewStep.Location + Vector(0.0f, 0.0f, kMaxBlindMoveStepHeight);
+			const Vector ClearanceOffset = Vector(-MoveDir.y, MoveDir.x, 0.0f) * kBlindMoveClearance;
+			const bool bIsCrouchStep = NewStep.MoveType == EAIBlindMoveType::BLIND_MOVE_CROUCH;
+			TraceResult HitResult;
+
+			if (!BlindMoveTrace(ClearanceStart, ClearanceStart + ClearanceOffset, bIsCrouchStep, true, HitResult)) { NewCost += kBlindMoveStepSize; }
+			if (!BlindMoveTrace(ClearanceStart, ClearanceStart - ClearanceOffset, bIsCrouchStep, true, HitResult)) { NewCost += kBlindMoveStepSize; }
+
+			// If we are on a moving platform, store the location relative to where it was when we began, so the whole route moves along with it
+			const Vector WorldLocation = NewStep.Location;
+
+			if (NewStep.bIsOnBase)
+			{
+				NewStep.Location = NewStep.Location - (BlindMove.BaseEdict->v.origin - BlindMove.BaseOrigin);
+			}
+
+			const float NewTotalCost = CurrentNode.Cost + NewCost;
+			int NodeIndex = -1;
+
+			for (int i = 0; i < BlindMove.NumNodes; i++)
+			{
+				const AvHAIBlindMoveNode& ThisNode = BlindMove.Nodes[i];
+
+				if (ThisNode.GridX == NewGridX && ThisNode.GridY == NewGridY && fabsf(ThisNode.Step.Location.z - NewStep.Location.z) < kMaxBlindMoveStepHeight)
+				{
+					NodeIndex = i;
+					break;
+				}
+			}
+
+			if (NodeIndex >= 0)
+			{
+				if (BlindMove.Nodes[NodeIndex].bIsClosed || BlindMove.Nodes[NodeIndex].Cost <= NewTotalCost) { continue; }
+			}
+			else
+			{
+				if (BlindMove.NumNodes >= kMaxBlindMoveNodes) { continue; }
+
+				NodeIndex = BlindMove.NumNodes++;
+			}
+
+			AvHAIBlindMoveNode& NewNode = BlindMove.Nodes[NodeIndex];
+			NewNode.Step = NewStep;
+			NewNode.GridX = NewGridX;
+			NewNode.GridY = NewGridY;
+			NewNode.Parent = CurrentIndex;
+			NewNode.Cost = NewTotalCost;
+			NewNode.Heuristic = GetBlindMoveHeuristic(WorldLocation, BlindMove.Destination);
+			NewNode.bIsClosed = false;
+		}
+
+		if (BlindMove.ExpandingDirection >= 8)
+		{
+			BlindMove.ExpandingNode = -1;
 		}
 	}
 
-	const float DistFromDestination = vDist2DSq(CurrentLocation, DesiredLocation);
+	if (bIsFinished)
+	{
+		FinishBlindMoveSearch(bReachedDestination);
+	}
+}
+
+void AvHAIMoveComponent::FinishBlindMoveSearch(bool bReachedDestination)
+{
+	BlindMove.ExpandingNode = -1;
+	BlindMove.NumSteps = 0;
+	BlindMove.CurrentStep = 0;
+
+	// If we can't get there then get as close as we can, but don't bother shuffling about if we're not going to be any better off
+	const bool bIsWorthMoving = bReachedDestination || BlindMove.Nodes[BlindMove.BestNode].Heuristic < BlindMove.Nodes[0].Heuristic - kBlindMoveStepSize;
+
+	if (bIsWorthMoving)
+	{
+		int NumRouteSteps = 0;
+
+		for (int i = BlindMove.BestNode; i > 0; i = BlindMove.Nodes[i].Parent) { NumRouteSteps++; }
+
+		// Excessively long routes are cut short. We will search again when we reach the end
+		int StepIndex = NumRouteSteps - 1;
+
+		for (int i = BlindMove.BestNode; i > 0; i = BlindMove.Nodes[i].Parent)
+		{
+			if (StepIndex < kMaxBlindMoveSteps)
+			{
+				BlindMove.Steps[StepIndex] = BlindMove.Nodes[i].Step;
+			}
+
+			StepIndex--;
+		}
+
+		BlindMove.NumSteps = imini(NumRouteSteps, kMaxBlindMoveSteps);
+	}
+
+	if (BlindMove.NumSteps > 0)
+	{
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_FOLLOWING;
+		StartNextBlindMoveStep(0);
+	}
+	else
+	{
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_NOROUTE;
+		BlindMove.RetryTime = gpGlobals->time + kBlindMoveRetryDelay;
+	}
+}
+
+bool AvHAIMoveComponent::IsBlindMoveStepBlocked(const AvHAIBlindMoveStep& Step) const
+{
+	const int NumStored = imini(BlindMove.NumBlockedSteps, kMaxBlockedBlindMoveSteps);
+
+	for (int i = 0; i < NumStored; i++)
+	{
+		const AvHAIBlindMoveStep& BlockedStep = BlindMove.BlockedSteps[i];
+
+		if (BlockedStep.MoveType == Step.MoveType && vEquals(BlockedStep.Location, Step.Location, kBlindMoveStepSize * 0.5f)) { return true; }
+	}
+
+	return false;
+}
+
+void AvHAIMoveComponent::StartNextBlindMoveStep(int StepIndex)
+{
+	BlindMove.CurrentStep = StepIndex;
+	BlindMove.StepStartTime = gpGlobals->time;
+	BlindMove.ClimbPath.Clear();
+
+	if (StepIndex >= BlindMove.NumSteps)
+	{
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_DIRECT;
+		return;
+	}
+
+	const AvHAIBlindMoveStep& NewStep = BlindMove.Steps[StepIndex];
+
+	BlindMove.StepFromLocation = OwningAIPlayer->GetBottomOfHitbox();
+
+	if (NewStep.MoveType != EAIBlindMoveType::BLIND_MOVE_CLIMB) { return; }
+
+	// Use the regular wall climbing logic for this, as it already knows how to handle skulks and fades
+	const Vector StepLocation = GetBlindMoveWorldLocation(BlindMove, NewStep.Location, NewStep.bIsOnBase);
+	const Vector HullOffset = GetPlayerOriginOffsetFromFloor(OwningAIPlayer->Edict, false);
+
+	AvHAIPathNode ClimbNode;
+	ClimbNode.FromLocation = OwningAIPlayer->GetLocation();
+	ClimbNode.ToLocation = StepLocation + HullOffset;
+	ClimbNode.RequiredClimbZ = StepLocation.z + HullOffset.z + 4.0f;
+	ClimbNode.MovementArea = EAINavArea::NAV_AREA_WALK;
+	ClimbNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALLCLIMB;
+
+	BlindMove.ClimbPath.PathNodes.push_back(ClimbNode);
+	BlindMove.ClimbPath.DesiredDestination = ClimbNode.ToLocation;
+	BlindMove.ClimbPath.UsedNavMesh = NavProfile.MeshIndex;
+}
+
+bool AvHAIMoveComponent::HasReachedBlindMoveStep(const AvHAIBlindMoveStep& Step, const Vector& StepLocation) const
+{
+	const Vector CollisionBottom = OwningAIPlayer->GetBottomOfHitbox();
+
+	const bool bIsVerticalMove = Step.MoveType == EAIBlindMoveType::BLIND_MOVE_JUMP || Step.MoveType == EAIBlindMoveType::BLIND_MOVE_CLIMB;
+
+	// Make sure we actually made it up there, and haven't just hit our head on it
+	if (bIsVerticalMove && CollisionBottom.z < StepLocation.z - 2.0f) { return false; }
+
+	const float DistanceFromStep = vDist2DSq(CollisionBottom, StepLocation);
+
+	// The faster we're going (or lower the frame rate), the more likely we are to go straight past it
+	const float ReachDistance = fmaxf(8.0f, OwningAIPlayer->GetVelocity().Length2D() * gpGlobals->frametime);
+
+	if (DistanceFromStep <= sqrf(ReachDistance)) { return true; }
+
+	const Vector StepDirection = StepLocation - BlindMove.StepFromLocation;
+
+	return DistanceFromStep <= sqrf(kBlindMoveStepSize) && vDotProduct2D(StepDirection, StepLocation - CollisionBottom) <= 0.0f;
+}
+
+void AvHAIMoveComponent::FollowBlindMoveRoute()
+{
+	const Vector CollisionBottom = OwningAIPlayer->GetBottomOfHitbox();
+
+	AvHAIBlindMoveStep CurrentStep = BlindMove.Steps[BlindMove.CurrentStep];
+	Vector StepLocation = GetBlindMoveWorldLocation(BlindMove, CurrentStep.Location, CurrentStep.bIsOnBase);
+
+	while (HasReachedBlindMoveStep(CurrentStep, StepLocation))
+	{
+		StartNextBlindMoveStep(BlindMove.CurrentStep + 1);
+
+		if (BlindMove.State != EAIBlindMoveState::BLIND_STATE_FOLLOWING) { return; }
+
+		CurrentStep = BlindMove.Steps[BlindMove.CurrentStep];
+		StepLocation = GetBlindMoveWorldLocation(BlindMove, CurrentStep.Location, CurrentStep.bIsOnBase);
+	}
+
+	const bool bIsClimbing = CurrentStep.MoveType == EAIBlindMoveType::BLIND_MOVE_CLIMB;
+	const float MaxStepTime = (bIsClimbing) ? kMaxBlindMoveClimbTime : kMaxBlindMoveStepTime;
+	const float DistFromStep = vDistanceFromLine2D(BlindMove.StepFromLocation, StepLocation, CollisionBottom);
+	const bool bHasFallenOff = OwningAIPlayer->IsOnGround() && StepLocation.z - CollisionBottom.z > max_player_crouchjump_height && !bIsClimbing;
+
+	if (gpGlobals->time - BlindMove.StepStartTime > MaxStepTime)
+	{
+		// The trace said we could do this, but clearly we can't. Remember that so the next search finds another way
+		const int BlockedIndex = BlindMove.NumBlockedSteps % kMaxBlockedBlindMoveSteps;
+		BlindMove.BlockedSteps[BlockedIndex] = CurrentStep;
+		BlindMove.BlockedSteps[BlockedIndex].Location = StepLocation;
+		BlindMove.NumBlockedSteps++;
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_DIRECT;
+		BlindMove.bNeedsSearch = true;
+		return;
+	}
+
+	if (DistFromStep > kBlindMoveStepSize * 2.0f || bHasFallenOff)
+	{
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_DIRECT;
+		BlindMove.bNeedsSearch = true;
+		return;
+	}
+
+	const Vector MoveDirection = vGetNormalized2D(StepLocation - CollisionBottom);
+
+	NextFrameMovementInput.DesiredMoveDirection = MoveDirection;
+
+	switch (CurrentStep.MoveType)
+	{
+		case EAIBlindMoveType::BLIND_MOVE_CLIMB:
+			NewWallClimbMove(&BlindMove.ClimbPath);
+			break;
+		case EAIBlindMoveType::BLIND_MOVE_JUMP:
+		{
+			OwningAIPlayer->Jump(true);
+
+			// Same cheat as NewJumpMove, otherwise we lose all our speed against the obstacle and never make it over
+			if (!OwningAIPlayer->IsOnGround())
+			{
+				const Vector CurrentVelocity = OwningAIPlayer->GetVelocity();
+
+				Vector NewVelocity = MoveDirection * fmaxf(vSize2D(CurrentVelocity), OwningAIPlayer->GetDesiredMovementSpeed(false));
+				NewVelocity.z = CurrentVelocity.z;
+
+				NextFrameMovementInput.VelocityOverride = NewVelocity;
+			}
+			break;
+		}
+		case EAIBlindMoveType::BLIND_MOVE_CROUCH:
+			NextFrameMovementInput.bShouldCrouch = true;
+			break;
+		default:
+			break;
+	}
+
+	// Get down in good time if we're about to go under something
+	if (OwningAIPlayer->CanCrouch() && BlindMove.CurrentStep + 1 < BlindMove.NumSteps && BlindMove.Steps[BlindMove.CurrentStep + 1].MoveType == EAIBlindMoveType::BLIND_MOVE_CROUCH)
+	{
+		NextFrameMovementInput.bShouldCrouch = true;
+	}
+}
+
+EAINavMoveResult AvHAIMoveComponent::MoveToWithoutNav(const Vector& DesiredLocation)
+{
+	// So, the way this works is that the bot first checks if it can walk straight towards the destination (looking up to kBlindMoveDirectDistance ahead). If it can, it just does that.
+	// If not, it "feels" a path out towards the destination by growing a grid of points (AvHAIBlindMoveNode) outwards from its position, only adding points it can actually reach.
+	// It uses traces to check reachability, and an A* type heuristic to pick which point to explore from next. This can be spread over several frames.
+	// Once it reaches the destination (or runs out of places to look, in which case it uses the closest point it found), the chain of points leading there
+	// gets resolved into a list of AvHAIBlindMoveSteps, which is the generated path.
+
+	// Once a path is found, it will simply follow that, unless a "fresh" call to MoveToWithoutNav is run, which is currently determined as either the destination has
+	// changed significantly, or there has been a significant enough gap in time since the last time it was called (Default 0.5s).
+	// It will also find a new path if it strays too far from the current one, takes too long over a step, or a lift it's on moves too far.
+
+	// Since this process is not cheap, there is a cap on how many reachability traces can be done in a single frame, both for each bot and for all bots combined.
+	// This means that there could be several frames delay between calling this and the path being ready, depending on how complex the geometry to pass through is,
+	// and how many bots are doing it simultaneously. In the meantime, the bot keeps heading straight for the destination if the way immediately ahead is clear, otherwise it waits.
+
+	const Vector CurrentLocation = OwningAIPlayer->GetLocation();
+	const Vector CollisionBottom = OwningAIPlayer->GetBottomOfHitbox();
+
+	// First check if this is a fresh attempt to move somewhere "blind"
+	const bool bIsNewMove = gpGlobals->time < BlindMove.LastMoveTime || gpGlobals->time - BlindMove.LastMoveTime > 0.5f
+		|| vDist2DSq(DesiredLocation, BlindMove.Destination) > sqrf(32.0f) || fabsf(DesiredLocation.z - BlindMove.Destination.z) > 64.0f;
+
+	if (bIsNewMove)
+	{
+		// Clears any in-progress or completed blind path finding
+		BlindMove.Reset();
+		BlindMove.Destination = DesiredLocation;
+	}
+
+	BlindMove.LastMoveTime = gpGlobals->time;
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(DesiredLocation - CurrentLocation);
+
+	const bool bIsOnGround = OwningAIPlayer->IsOnGround();
+
+	// If we are on a lift, and it has moved a fair way since we worked out our route, then what's around us has probably changed
+	if (BlindMove.State != EAIBlindMoveState::BLIND_STATE_DIRECT && !FNullEnt(BlindMove.BaseEdict)
+		&& vDist3DSq(BlindMove.BaseEdict->v.origin, BlindMove.BaseOrigin) > sqrf(32.0f) && bIsOnGround)
+	{
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_DIRECT;
+	}
+
+	// We have a path generated, just follow it.
+	if (BlindMove.State == EAIBlindMoveState::BLIND_STATE_FOLLOWING)
+	{
+		FollowBlindMoveRoute();
+
+		// We might have just reached the end of the route, or given up on it, so make sure we're still following it
+		if (BlindMove.State == EAIBlindMoveState::BLIND_STATE_FOLLOWING)
+		{
+			const AvHAIBlindMoveStep& CurrentStep = BlindMove.Steps[BlindMove.CurrentStep];
+			const bool bIsGroundMove = CurrentStep.MoveType == EAIBlindMoveType::BLIND_MOVE_WALK || CurrentStep.MoveType == EAIBlindMoveType::BLIND_MOVE_CROUCH;
+
+			ApplyBlindMoveLookAndAvoidance(DesiredLocation, GetBlindMoveWorldLocation(BlindMove, CurrentStep.Location, CurrentStep.bIsOnBase), bIsGroundMove);
+			return EAINavMoveResult::NAV_MOVE_SUCCESS;
+		}
+	}
+
+	// We can't feel our way around while in the air, on a ladder or swimming, and don't need to if we're already there. Just keep heading for the destination
+	if (!bIsOnGround || OwningAIPlayer->IsOnLadder() || OwningAIPlayer->IsInWater() || IsAtBlindMoveDestination(CollisionBottom, DesiredLocation, 4.0f))
+	{
+		ApplyBlindMoveLookAndAvoidance(DesiredLocation, DesiredLocation, true);
+		return EAINavMoveResult::NAV_MOVE_SUCCESS;
+	}
+
+	UpdateBlindMoveRoute(CollisionBottom, DesiredLocation);
+
+	if (BlindMove.bDirectMoveCrouch && OwningAIPlayer->CanCrouch())
+	{
+		NextFrameMovementInput.bShouldCrouch = true;
+	}
+
+	// Keep going while we're thinking about it, unless it means running into a wall or off a ledge
+	if (!BlindMove.bDirectMoveClear && !BlindMove.bDirectMoveStarts)
+	{
+		NextFrameMovementInput.DesiredMoveDirection = ZERO_VECTOR;
+	}
+
+	ApplyBlindMoveLookAndAvoidance(DesiredLocation, DesiredLocation, true);
+
+	const bool bIsStuck = BlindMove.State == EAIBlindMoveState::BLIND_STATE_NOROUTE && !BlindMove.bDirectMoveClear;
+
+	return (bIsStuck) ? EAINavMoveResult::NAV_MOVE_STUCK : EAINavMoveResult::NAV_MOVE_SUCCESS;
+}
+
+void AvHAIMoveComponent::UpdateBlindMoveRoute(const Vector& FootLocation, const Vector& Destination)
+{
+	if (BlindMove.State == EAIBlindMoveState::BLIND_STATE_NOROUTE && gpGlobals->time >= BlindMove.RetryTime)
+	{
+		// Something may have moved out of the way since, or we may have been wrong about what we can't do
+		BlindMove.State = EAIBlindMoveState::BLIND_STATE_DIRECT;
+		BlindMove.NumBlockedSteps = 0;
+	}
+
+	// It looked like we could go straight there, but we're not getting anywhere
+	if (vDist2DSq(FootLocation, BlindMove.LastProgressLocation) > sqrf(16.0f))
+	{
+		BlindMove.LastProgressLocation = FootLocation;
+		BlindMove.LastProgressTime = gpGlobals->time;
+	}
+	else if (gpGlobals->time - BlindMove.LastProgressTime > kMaxBlindMoveStillTime)
+	{
+		BlindMove.LastProgressTime = gpGlobals->time;
+		BlindMove.bNeedsSearch = true;
+	}
+
+	// Already looking for a route, so carry on from where we left off last frame
+	if (BlindMove.State == EAIBlindMoveState::BLIND_STATE_SEARCHING)
+	{
+		ProgressBlindMoveSearch();
+		return;
+	}
+
+	if (GetRemainingBlindMoveTraces() <= 0) { return; }
+
+	// Checked too recently to bother doing it again
+	if (gpGlobals->time >= BlindMove.LastDirectCheckTime && gpGlobals->time - BlindMove.LastDirectCheckTime < kBlindMoveDirectCheckInterval) { return; }
+
+	Vector StartLocation = FootLocation;
+
+	if (!FindBlindMoveStart(StartLocation))
+	{
+		// We're wedged inside something so traces are no use to us. Just push towards the destination and hope we pop out
+		BlindMove.LastDirectCheckTime = gpGlobals->time;
+		BlindMove.bDirectMoveClear = false;
+		BlindMove.bDirectMoveStarts = true;
+		BlindMove.bDirectMoveCrouch = false;
+		return;
+	}
+
+	CheckDirectBlindMove(StartLocation, Destination);
+
+	// There was no route last time we looked, so wait a bit before trying again
+	if (BlindMove.State != EAIBlindMoveState::BLIND_STATE_DIRECT) { return; }
+
+	// We can just go straight there
+	if (BlindMove.bDirectMoveClear && !BlindMove.bNeedsSearch) { return; }
+
+	BlindMove.bNeedsSearch = false;
+	StartBlindMoveSearch(StartLocation);
+	ProgressBlindMoveSearch();
+}
+
+void AvHAIMoveComponent::ApplyBlindMoveLookAndAvoidance(const Vector& Destination, const Vector& CurrentMoveTarget, bool bIsGroundMove)
+{
+	const Vector CurrentLocation = OwningAIPlayer->GetLocation();
 
 	if (!OwningAIPlayer->HasLookTarget())
 	{
-		Vector LookTarget = DesiredLocation;
+		Vector LookTarget = Destination;
 
-		if (DistFromDestination < sqrf(200.0f))
+		if (vDist2DSq(CurrentLocation, Destination) < sqrf(200.0f))
 		{
 			Vector LookNormal = vGetNormalized2D(LookTarget - OwningAIPlayer->GetEyePosition());
 
@@ -3394,15 +4182,41 @@ EAINavMoveResult AvHAIMoveComponent::MoveToWithoutNav(const Vector& DesiredLocat
 		OwningAIPlayer->LookAt(LookTarget);
 	}
 
+	// Don't let other players put us off part-way through a jump or climb
+	if (!bIsGroundMove || vIsZero(NextFrameMovementInput.DesiredMoveDirection)) { return; }
+
 	AvHAIPathNode TempNode;
 	TempNode.FromLocation = CurrentLocation;
-	TempNode.ToLocation = DesiredLocation;
+	TempNode.ToLocation = CurrentMoveTarget;
 	TempNode.MovementArea = EAINavArea::NAV_AREA_WALK;
 	TempNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_WALK;
 
 	HandlePlayerAvoidance(&TempNode);
+}
 
-	return EAINavMoveResult::NAV_MOVE_SUCCESS;
+Vector AvHAIMoveComponent::GetPlatformStandLocation(const edict_t* Platform) const
+{
+	const Vector PlatformCentre = UTIL_GetCentreOfEntity(Platform);
+	const Vector BotLocation = OwningAIPlayer->GetLocation();
+	edict_t* Edict = OwningAIPlayer->Edict;
+
+	// Check at our own height, as the platform could have railings or a roof which throw off its centre point
+	const Vector StandLocation = Vector(PlatformCentre.x, PlatformCentre.y, BotLocation.z + kMaxBlindMoveStepHeight);
+
+	TraceResult HitResult;
+	UTIL_TraceHull(StandLocation, StandLocation + Vector(0.0f, 0.0f, 1.0f), ignore_monsters, GetPlayerHullIndex(Edict, OwningAIPlayer->IsCrouching()), Edict->v.pContainingEntity, &HitResult);
+
+	if (!HitResult.fStartSolid && !HitResult.fAllSolid) { return PlatformCentre; }
+
+	// Something is in the middle of the platform (e.g. the pillar for the quadlift in ns_nothing), so just get a comfortable distance from the edge
+	const Vector ClosestPoint = vClosestPointOnBB2D(BotLocation, Platform->v.absmin, Platform->v.absmax);
+	const float EdgeDistance = OwningAIPlayer->GetPlayerRadius() * 2.5f;
+	const float MaxInsetX = fminf(EdgeDistance, Platform->v.size.x * 0.5f);
+	const float MaxInsetY = fminf(EdgeDistance, Platform->v.size.y * 0.5f);
+
+	return Vector(clampf(ClosestPoint.x, Platform->v.absmin.x + MaxInsetX, Platform->v.absmax.x - MaxInsetX),
+		clampf(ClosestPoint.y, Platform->v.absmin.y + MaxInsetY, Platform->v.absmax.y - MaxInsetY),
+		BotLocation.z);
 }
 
 AvHAIMoveTask* AvHAIMoveComponent::GetCurrentMoveTask()
@@ -4093,7 +4907,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressMoveTask(AvHAIMoveTask* MoveTask)
 					}
 				}
 
-				NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(PathEndPoint - OwningAIPlayer->GetLocation());
+				MoveToWithoutNav(PathEndPoint);
 			}
 
 			return (bFoundPath) ? EAINavMoveResult::NAV_MOVE_OFFPATH : EAINavMoveResult::NAV_MOVE_NOPATH;

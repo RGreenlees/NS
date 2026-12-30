@@ -184,6 +184,8 @@ void AIMAP_RefreshDynamicHandleList();
 
 void AIMAP_SetDynamicObjectStatus(DynamicMapObject* Object, EAIDynamicMapObjectState NewState);
 void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object);
+// Does riding this lift or train take us to the same place as this fall connection? If so, there's no point sending the lift away just so we can drop down after it
+bool AIMAP_CanRideObjectInsteadOfFalling(const DynamicMapObject* Object, const NavOffMeshConnection* FallConnection);
 
 void AIMAP_OnDynamicMapObjectStopIdle(DynamicMapObject* Object);
 void AIMAP_OnDynamicMapObjectBecomeIdle(DynamicMapObject* Object);
