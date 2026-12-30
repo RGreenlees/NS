@@ -37,6 +37,7 @@
 #include "DetourAlloc.h"
 
 #include <cfloat>
+#include <cstring>
 
 std::vector<NavAgentProfile> BaseAgentProfiles;
 
@@ -2078,7 +2079,7 @@ Vector AINAV_GetFurthestVisiblePointOnPath(const Vector& ViewerLocation, const V
 	return ZERO_VECTOR;
 }
 
-void AINAV_DrawPath(const AvHAIPath* Path, float DrawTime)
+void AINAV_DrawPath(edict_t* OutputPlayer, const AvHAIPath* Path, float DrawTime)
 {
 	if (!Path || !Path->IsValidPath()) { return; }
 
@@ -2090,7 +2091,7 @@ void AINAV_DrawPath(const AvHAIPath* Path, float DrawTime)
 		Vector ToLoc = CurrentPathNode->ToLocation;
 		unsigned char r, g, b;
 		GetDebugColorForFlag(CurrentPathNode->MovementFlag, r, g, b);
-		UTIL_DrawLine(INDEXENT(1), FromLoc, ToLoc, DrawTime, r, g, b);
+		UTIL_DrawLine(OutputPlayer, FromLoc, ToLoc, DrawTime, r, g, b);
 	}
 
 	AvHAIPathNodeList PathNodeList = Path->GetCurrentPathNodeList();
@@ -2110,7 +2111,7 @@ void AINAV_DrawPath(const AvHAIPath* Path, float DrawTime)
 
 		GetDebugColorForFlag(ThisPathNode->MovementFlag, r, g, b);
 
-		UTIL_DrawLine(INDEXENT(1), FromLoc, ToLoc, DrawTime, r, g, b);
+		UTIL_DrawLine(OutputPlayer, FromLoc, ToLoc, DrawTime, r, g, b);
 
 		NumDrawCalls++;
 

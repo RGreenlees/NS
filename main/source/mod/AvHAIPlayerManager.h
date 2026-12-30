@@ -72,7 +72,6 @@ EAICommanderMode AIMGR_GetCommanderMode();
 void AIMGR_SetCommanderAllowedTime(AvHTeamNumber Team, float NewValue);
 float AIMGR_GetCommanderAllowedTime(AvHTeamNumber Team);
 
-#ifdef BOTDEBUG
 Vector AIDEBUG_GetDebugVector1();
 Vector AIDEBUG_GetDebugVector2();
 void AIDEBUG_SetDebugVector1(const Vector NewVector);
@@ -80,8 +79,8 @@ void AIDEBUG_SetDebugVector2(const Vector NewVector);
 void AIDEBUG_TestPathFind();
 void AIDEBUG_TestFlightPathFind(Vector FromLoc, Vector ToLoc);
 const DynamicMapObject* AIDEBUG_GetDebugDynamicMapObject();
-void AIDEBUG_SetDebugDynamicMapObject(edict_t* NewObject);
-#endif
+// Shows info about this object to the requester
+void AIDEBUG_SetDebugDynamicMapObject(edict_t* NewObject, edict_t* Requester);
 
 int AIMGR_GetNumAIPlayersOnTeam(AvHTeamNumber Team);
 int AIMGR_GetNumHumanPlayersOnTeam(AvHTeamNumber Team);
@@ -120,7 +119,8 @@ vector<AvHPlayer*> AIMGR_GetNonAIPlayersOnTeam(AvHTeamNumber Team);
 void AIMGR_ClearBotData();
 
 AvHAIPlayer* AIMGR_GetDebugAIPlayer();
-void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer);
+// Shows info about this bot to the requester
+void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer, edict_t* Requester);
 
 void AIMGR_ReceiveCommanderRequest(AvHTeamNumber Team, edict_t* Requestor, const char* Request);
 

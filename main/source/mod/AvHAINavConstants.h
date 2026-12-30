@@ -11,6 +11,7 @@
 #ifndef AVH_AI_NAV_CONSTANTS_H
 #define AVH_AI_NAV_CONSTANTS_H
 
+#include <cstdint>
 #include <vector>
 #include <list>
 #include <dlls/extdll.h>

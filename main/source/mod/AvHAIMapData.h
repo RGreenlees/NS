@@ -11,6 +11,9 @@
 #ifndef AVH_AI_MAP_DATA_H
 #define AVH_AI_MAP_DATA_H
 
+#include <cstdint>
+#include <string>
+#include <vector>
 #include "DetourStatus.h"
 #include "DetourNavMeshQuery.h"
 #include "DetourTileCache.h"
@@ -148,13 +151,13 @@ struct DynamicMapObjectHandle
 	uint32_t ObjectId = 0;
 	uint32_t Generation = 0;
 
-	DynamicMapObjectHandle::DynamicMapObjectHandle()
+	DynamicMapObjectHandle()
 	{
 		ObjectId = 0;
 		Generation = 0;
 	}
 
-	DynamicMapObjectHandle::DynamicMapObjectHandle(const DynamicMapObject* ObjectRef);
+	DynamicMapObjectHandle(const DynamicMapObject* ObjectRef);
 
 	bool IsValid() const;
 
@@ -264,6 +267,6 @@ void AIMAP_RemoveAllTempObstaclesFromObject(DynamicMapObject* Object);
 // Clear all stored map data for the AI
 void AIMAP_ClearCachedMapData();
 
-void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle);
+void DEBUG_PrintObjectInfo(edict_t* OutputPlayer, const DynamicMapObjectHandle& ObjectHandle);
 
 #endif // AVH_AI_MAP_DATA_H

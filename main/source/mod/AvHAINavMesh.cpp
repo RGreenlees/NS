@@ -10,6 +10,7 @@
 #include "AvHAIHelper.h"
 #include "AvHConstants.h"
 #include <string>
+#include <cstring>
 #include <dlls/enginecallback.h>
 
 #include "DetourNavMesh.h"
@@ -626,7 +627,7 @@ static bool AIMESH_AddOffMeshConnectionInternal(EAINavMeshIndex TargetNavMesh, V
 
 		NewConnectionDef.ConnectionRef = NewConnectionId;
 
-		auto InsertResult = FoundMesh->MeshConnections.try_emplace(NewConnectionId, NewConnectionDef);
+		auto InsertResult = FoundMesh->MeshConnections.emplace(NewConnectionId, NewConnectionDef);
 
 		if (!InsertResult.second)
 		{
@@ -1030,7 +1031,7 @@ NavTempObstacleHandle AIMESH_AddTemporaryObstacle(EAINavMeshIndex TargetNavMesh,
 	NewObstacle.Area = Area;
 	NewObstacle.ObstacleRef = (unsigned int)ObsRef;
 
-	ParentNavMesh->TempObstacles.try_emplace(ObsRef, NewObstacle);
+	ParentNavMesh->TempObstacles.emplace(ObsRef, NewObstacle);
 
 	Result.ObstacleId = (uint32_t)ObsRef;
 	Result.MeshIndex = TargetNavMesh;
@@ -1350,8 +1351,10 @@ void AIMESH_DEBUG_DrawOffMeshConnections(EAINavMeshIndex MeshIndex, float DrawTi
 	}
 }
 
-void AIMESH_DEBUG_DrawTemporaryObstacles(EAINavMeshIndex MeshIndex, float DrawTime)
+void AIMESH_DEBUG_DrawTemporaryObstacles(edict_t* OutputPlayer, EAINavMeshIndex MeshIndex, float DrawTime)
 {
+	if (FNullEnt(OutputPlayer)) { return; }
+
 	NavMesh* FoundMesh = AIMESH_GetNavMeshAtIndex(MeshIndex);
 
 	if (!FoundMesh) { return; }
@@ -1377,12 +1380,12 @@ void AIMESH_DEBUG_DrawTemporaryObstacles(EAINavMeshIndex MeshIndex, float DrawTi
 			// The location of obstacles in Recast are at the bottom of the shape, not the centre
 			Vector Centre = Vector(ObstacleRef->cylinder.pos[0], -ObstacleRef->cylinder.pos[2], ObstacleRef->cylinder.pos[1] + (Height * 0.5f));
 
-			if (vDist2DSq(INDEXENT(1)->v.origin, Centre) > sqrf(UTIL_MetresToGoldSrcUnits(10.0f))) { continue; }
+			if (vDist2DSq(OutputPlayer->v.origin, Centre) > sqrf(UTIL_MetresToGoldSrcUnits(10.0f))) { continue; }
 
 			Vector bMin = Centre - Vector(Radius, Radius, Height * 0.5f);
 			Vector bMax = Centre + Vector(Radius, Radius, (Height * 0.5f));
 
-			UTIL_DrawBox(INDEXENT(1), bMin, bMax, DrawTime, r, g, b);
+			UTIL_DrawBox(OutputPlayer, bMin, bMax, DrawTime, r, g, b);
 		}
 }
 

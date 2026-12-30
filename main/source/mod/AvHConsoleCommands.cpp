@@ -1417,102 +1417,108 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
             theSuccess = true;
         }
     }
-#ifdef BOTDEBUG
 	else if (FStrEq(pcmd, "bot_setdebugaiplayer"))
 	{
 		CBaseEntity* SpectatedPlayer = theAvHPlayer->GetSpectatingEntity();
 
 		if (SpectatedPlayer)
 		{
-			AIMGR_SetDebugAIPlayer(SpectatedPlayer->edict());
+			AIMGR_SetDebugAIPlayer(SpectatedPlayer->edict(), theAvHPlayer->edict());
 		}
 		else
 		{
-			AIMGR_SetDebugAIPlayer(nullptr);
+			AIMGR_SetDebugAIPlayer(nullptr, theAvHPlayer->edict());
 		}
 
 		theSuccess = true;
 	}
-#endif
 	else if (FStrEq(pcmd, "bot_cometome"))
 	{
-		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
-
-		Vector ProjectedLocation = AIMESH_ProjectPointToNavmesh(EAINavMeshIndex::NAV_MESH_REGULAR, theAvHPlayer->pev->origin, Vector(50.0f, 100.0f, 50.0f));
-
-		if (vIsZero(ProjectedLocation))
+		if (this->GetCheatsEnabled())
 		{
-			ProjectedLocation = UTIL_GetFloorUnderEntity(theAvHPlayer->edict());
-		}
+			vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
-		if (!vIsZero(ProjectedLocation))
-		{
-			for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
+			Vector ProjectedLocation = AIMESH_ProjectPointToNavmesh(EAINavMeshIndex::NAV_MESH_REGULAR, theAvHPlayer->pev->origin, Vector(50.0f, 100.0f, 50.0f));
+
+			if (vIsZero(ProjectedLocation))
 			{
-				AvHAIPlayer* thisBot = (*it);
-
-				thisBot->DebugDestination = ProjectedLocation;
+				ProjectedLocation = UTIL_GetFloorUnderEntity(theAvHPlayer->edict());
 			}
-		}
 
-		theSuccess = true;
+			if (!vIsZero(ProjectedLocation))
+			{
+				for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
+				{
+					AvHAIPlayer* thisBot = (*it);
+
+					thisBot->DebugDestination = ProjectedLocation;
+				}
+			}
+
+			theSuccess = true;
+		}
 	}
 	else if (FStrEq(pcmd, "bot_drawtempobstacles"))
 	{
-		AIMESH_DEBUG_DrawTemporaryObstacles(EAINavMeshIndex::NAV_MESH_REGULAR, 10.0f);
+		AIMESH_DEBUG_DrawTemporaryObstacles(theAvHPlayer->edict(), EAINavMeshIndex::NAV_MESH_REGULAR, 10.0f);
 
 		theSuccess = true;
 	}
 	else if (FStrEq(pcmd, "bot_evolvefade"))
 	{
-		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
-
-		for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
+		if (this->GetCheatsEnabled())
 		{
-			AvHAIPlayer* ThisBot = (*it);
+			vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
-			if (!IsPlayerAlien(ThisBot->Edict) || !IsPlayerActiveInGame(ThisBot->Edict)) { continue; }
-
-			if (ThisBot->Player->GetResources() < BALANCE_VAR(kFadeCost))
+			for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
 			{
-				ThisBot->Player->GiveResources(BALANCE_VAR(kFadeCost));
+				AvHAIPlayer* ThisBot = (*it);
+
+				if (!IsPlayerAlien(ThisBot->Edict) || !IsPlayerActiveInGame(ThisBot->Edict)) { continue; }
+
+				if (ThisBot->Player->GetResources() < BALANCE_VAR(kFadeCost))
+				{
+					ThisBot->Player->GiveResources(BALANCE_VAR(kFadeCost));
+				}
+
+				ThisBot->RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_FADE);
 			}
 
-			ThisBot->RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_FADE);
+			theSuccess = true;
 		}
-
-		theSuccess = true;
 	}
 	else if (FStrEq(pcmd, "bot_evolvelerk"))
 	{
-		vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
-
-		for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
+		if (this->GetCheatsEnabled())
 		{
-			AvHAIPlayer* ThisBot = (*it);
+			vector<AvHAIPlayer*> AIPlayers = AIMGR_GetAllAIPlayers();
 
-			if (!IsPlayerAlien(ThisBot->Edict) || !IsPlayerActiveInGame(ThisBot->Edict)) { continue; }
-
-			if (ThisBot->Player->GetResources() < BALANCE_VAR(kLerkCost))
+			for (auto it = AIPlayers.begin(); it != AIPlayers.end(); it++)
 			{
-				ThisBot->Player->GiveResources(BALANCE_VAR(kLerkCost));
+				AvHAIPlayer* ThisBot = (*it);
+
+				if (!IsPlayerAlien(ThisBot->Edict) || !IsPlayerActiveInGame(ThisBot->Edict)) { continue; }
+
+				if (ThisBot->Player->GetResources() < BALANCE_VAR(kLerkCost))
+				{
+					ThisBot->Player->GiveResources(BALANCE_VAR(kLerkCost));
+				}
+
+				ThisBot->RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_LERK);
 			}
 
-			ThisBot->RequestEvolveLifeform(EAIAlienLifeform::ALIEN_LIFEFORM_LERK);
+			theSuccess = true;
 		}
-
-		theSuccess = true;
 	}
-#ifdef BOTDEBUG
 	else if (FStrEq(pcmd, "bot_debugobject"))
 	{
-		edict_t* ListenEdict = INDEXENT(1);
+		edict_t* PlayerEdict = theAvHPlayer->edict();
 
-		Vector StartTrace = GetPlayerEyePosition(ListenEdict);
-		Vector EndTrace = StartTrace + vGetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
+		Vector StartTrace = GetPlayerEyePosition(PlayerEdict);
+		Vector EndTrace = StartTrace + vGetForwardVector(PlayerEdict->v.v_angle) * 1000.0f;
 
 		TraceResult Result;
-		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, ListenEdict->v.pContainingEntity, &Result);
+		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, PlayerEdict->v.pContainingEntity, &Result);
 
 		edict_t* HitEdict = Result.pHit;
 
@@ -1527,24 +1533,24 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		if (BlockingObject)
 		{
-			AIDEBUG_SetDebugDynamicMapObject(BlockingObject->Edict);
+			AIDEBUG_SetDebugDynamicMapObject(BlockingObject->Edict, PlayerEdict);
 		}
 		else
 		{
-			AIDEBUG_SetDebugDynamicMapObject(nullptr);
+			AIDEBUG_SetDebugDynamicMapObject(nullptr, PlayerEdict);
 		}
 
 		theSuccess = true;
 	}
 	else if (FStrEq(pcmd, "bot_setdebugvector1"))
 	{
-		edict_t* ListenEdict = INDEXENT(1);
+		edict_t* PlayerEdict = theAvHPlayer->edict();
 
-		Vector StartTrace = GetPlayerEyePosition(ListenEdict);
-		Vector EndTrace = StartTrace + vGetForwardVector(ListenEdict->v.v_angle) * 1000.0f;
+		Vector StartTrace = GetPlayerEyePosition(PlayerEdict);
+		Vector EndTrace = StartTrace + vGetForwardVector(PlayerEdict->v.v_angle) * 1000.0f;
 
 		TraceResult Result;
-		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, ListenEdict->v.pContainingEntity, &Result);
+		UTIL_TraceLine(StartTrace, EndTrace, dont_ignore_monsters, dont_ignore_glass, PlayerEdict->v.pContainingEntity, &Result);
 
 		if (Result.flFraction < 1.0f)
 		{
@@ -1553,7 +1559,6 @@ BOOL AvHGamerules::ClientCommand( CBasePlayer *pPlayer, const char *pcmd )
 
 		theSuccess = true;
 	}
-#endif
 	else if (FStrEq(pcmd, "testguard"))
 	{
 		edict_t* theEdict = theAvHPlayer->edict();

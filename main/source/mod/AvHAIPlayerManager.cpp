@@ -14,6 +14,9 @@
 #include "AvHAIFlightNav.h"
 #include "../dlls/client.h"
 #include <time.h>
+#include <algorithm>
+#include <cstring>
+#include <list>
 
 std::list<AvHAIPlayer> ActiveAIPlayers;
 vector<EAINavMeshIndex> RecentlyModifiedNavMeshes;
@@ -43,13 +46,13 @@ float CurrentFrameDelta = 0.01f;
 int BotNameIndex = 0;
 extern int m_spriteTexture;
 
-#ifdef BOTDEBUG
-AvHAIPlayer* DebugAIPlayer = nullptr;
+edict_t* DebugAIPlayerEdict = nullptr; // Not a pointer to the AI player itself, as that will be left dangling if the bot is kicked or the map changes
 edict_t* DebugBots[MAX_PLAYERS];
 DynamicMapObjectHandle DebugDynamicMapObject = DynamicMapObjectHandle();
+int DebugAIPlayerRequesterId = 0; // User ID of the player who wants to see the bot debug info. We use this rather than the edict, as that could be reused by someone else if they leave
+int DebugObjectRequesterId = 0; // As above, but for the map object debug info
 Vector DebugVector1 = ZERO_VECTOR;
 Vector DebugVector2 = ZERO_VECTOR;
-#endif
 
 EAICommanderMode AIMGR_GetCommanderMode()
 {
@@ -497,7 +500,21 @@ void AIMGR_AddAIPlayerToTeam(int Team)
 
 }
 
-#ifdef BOTDEBUG
+// Returns null if the player is no longer on the server
+static edict_t* AIDEBUG_GetRequester(const int RequesterId)
+{
+	if (RequesterId <= 0) { return nullptr; }
+
+	for (int i = 1; i <= gpGlobals->maxClients; i++)
+	{
+		edict_t* PlayerEdict = INDEXENT(i);
+
+		if (!FNullEnt(PlayerEdict) && !PlayerEdict->free && GETPLAYERUSERID(PlayerEdict) == RequesterId) { return PlayerEdict; }
+	}
+
+	return nullptr;
+}
+
 void AIDEBUG_SetDebugVector1(const Vector NewVector)
 {
 	DebugVector1 = NewVector;
@@ -533,11 +550,11 @@ const DynamicMapObject* AIDEBUG_GetDebugDynamicMapObject()
 	return DebugDynamicMapObject.GetObjectRef();
 }
 
-void AIDEBUG_SetDebugDynamicMapObject(edict_t* NewObject)
+void AIDEBUG_SetDebugDynamicMapObject(edict_t* NewObject, edict_t* Requester)
 {
+	DebugObjectRequesterId = (!FNullEnt(Requester)) ? GETPLAYERUSERID(Requester) : 0;
 	DebugDynamicMapObject = AIMAP_GetDynamicObjectByEdict(NewObject);
 }
-#endif
 
 void AIMGR_UpdateAIPlayers()
 {
@@ -664,12 +681,10 @@ void AIMGR_UpdateAIPlayers()
 			UpdateIndex = 0;
 		}
 	}
-#ifdef BOTDEBUG
 	if (DebugDynamicMapObject.IsValid())
 	{
-		DEBUG_PrintObjectInfo(DebugDynamicMapObject);
+		DEBUG_PrintObjectInfo(AIDEBUG_GetRequester(DebugObjectRequesterId), DebugDynamicMapObject);
 	}
-#endif
 	RecentlyModifiedNavMeshes.clear();
 	PrevTime = CurrTime;
 }
@@ -1205,21 +1220,22 @@ void AIMGR_BotPrecache()
 	m_spriteTexture = PRECACHE_MODEL("sprites/zbeam6.spr");
 }
 
-#ifdef BOTDEBUG
 AvHAIPlayer* AIMGR_GetDebugAIPlayer()
 {
-	return DebugAIPlayer;
+	return AIMGR_GetBotRefFromEdict(DebugAIPlayerEdict);
 }
 
-void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer)
+void AIMGR_SetDebugAIPlayer(edict_t* AIPlayer, edict_t* Requester)
 {
+	DebugAIPlayerRequesterId = (!FNullEnt(Requester)) ? GETPLAYERUSERID(Requester) : 0;
+
 	if (!UTIL_IsEdictActive(AIPlayer))
 	{
-		DebugAIPlayer = nullptr;
+		DebugAIPlayerEdict = nullptr;
 		return;
 	}
 
-	DebugAIPlayer = AIMGR_GetBotRefFromEdict(AIPlayer);
+	DebugAIPlayerEdict = AIPlayer;
 }
 
 void AIDEBUG_DisplayTeamGoals()
@@ -1279,7 +1295,6 @@ void AIDEBUG_DisplayTeamGoals()
 
 	UTIL_DrawHUDText(INDEXENT(1), 1, 0.6f, 0.1f, 255, 255, 255, buf);
 }
-#endif
 
 void AIMGR_ReceiveCommanderRequest(AvHTeamNumber Team, edict_t* Requestor, const char* Request)
 {
@@ -1418,10 +1433,15 @@ void AIMGR_UpdateAISystem()
 		AIMGR_DrawConnections();
 	}
 
+	AvHAIPlayer* DebugAIPlayer = AIMGR_GetDebugAIPlayer();
+
 	if (DebugAIPlayer && DebugAIPlayer->IsValid())
 	{
-		DebugAIPlayer->DEBUG_DrawPath();
-		DebugAIPlayer->PrintDebugInfo();
+		if (edict_t* Requester = AIDEBUG_GetRequester(DebugAIPlayerRequesterId))
+		{
+			DebugAIPlayer->DEBUG_DrawPath(Requester);
+			DebugAIPlayer->PrintDebugInfo(Requester);
+		}
 	}
 
 	RecentlyModifiedNavMeshes.clear();

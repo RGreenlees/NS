@@ -958,13 +958,13 @@ void AvHAIPlayer::ShootTarget(const edict_t* Target, EAIWeaponId DesiredWeapon)
 	}
 }
 
-void AvHAIPlayer::DEBUG_DrawPath()
+void AvHAIPlayer::DEBUG_DrawPath(edict_t* OutputPlayer)
 {
 	AvHAIMoveTask* CurrentMoveTask = MoveComponent.GetCurrentMoveTask();
 
 	if (!CurrentMoveTask || !CurrentMoveTask->HasPath()) { return; }
 
-	AINAV_DrawPath(&CurrentMoveTask->TaskPath);
+	AINAV_DrawPath(OutputPlayer, &CurrentMoveTask->TaskPath);
 }
 
 Vector AvHAIPlayer::GetCurrentMoveDestination() const
@@ -1102,7 +1102,7 @@ EAIAttackResult AvHAIPlayer::PerformAttackLOSCheck(const EAIWeaponId Weapon, con
 		: EAIAttackResult::ATTACK_BLOCKED;
 }
 
-void AvHAIPlayer::PrintDebugInfo()
+void AvHAIPlayer::PrintDebugInfo(edict_t* OutputPlayer)
 {
 	char buf[511];
 	char interbuf[164];
@@ -1118,7 +1118,7 @@ void AvHAIPlayer::PrintDebugInfo()
 
 	if (!bHasDestination)
 	{
-		UTIL_DrawHUDText(INDEXENT(1), 0, 0.1f, 0.1f, 255, 255, 255, buf);
+		UTIL_DrawHUDText(OutputPlayer, 0, 0.1f, 0.1f, 255, 255, 255, buf);
 		return;
 	}
 
@@ -1142,5 +1142,5 @@ void AvHAIPlayer::PrintDebugInfo()
 		}
 	}
 
-	UTIL_DrawHUDText(INDEXENT(1), 0, 0.1f, 0.1f, 255, 255, 255, buf);
+	UTIL_DrawHUDText(OutputPlayer, 0, 0.1f, 0.1f, 255, 255, 255, buf);
 }

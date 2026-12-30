@@ -11,6 +11,7 @@
 #ifndef AVH_AI_NAVMESH_H
 #define AVH_AI_NAVMESH_H
 
+#include <cstdint>
 #include <vector>
 
 #include "AvHAIMath.h"
@@ -315,7 +316,7 @@ dtPolyRef AIMESH_GetNearestPolyOnNavMesh(const NavAgentProfile* NavProfile, cons
 
 bool AIMESH_IsPointOnNavmesh(const EAINavMeshIndex MeshIndex, const Vector Location, const NavAgentProfile* NavProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_DEFAULT), const Vector SearchExtents = DefaultReachableExtents);
 
-void AIMESH_DEBUG_DrawTemporaryObstacles(EAINavMeshIndex MeshIndex, float DrawTime);
+void AIMESH_DEBUG_DrawTemporaryObstacles(edict_t* OutputPlayer, EAINavMeshIndex MeshIndex, float DrawTime);
 void AIMESH_DEBUG_DrawOffMeshConnections(EAINavMeshIndex MeshIndex, float DrawTime);
 
 #endif // AVH_AI_NAVMESH_H

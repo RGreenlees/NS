@@ -10,6 +10,10 @@
 #include <unordered_map>
 #include "AvHSharedUtil.h"
 #include <unordered_set>
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <string>
 
 int m_spriteTexture;
 

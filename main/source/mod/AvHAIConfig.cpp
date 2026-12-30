@@ -7,6 +7,10 @@
 #include <unordered_map>
 #include <algorithm>
 #include <random>
+#include <climits>
+#include <cstring>
+#include <fstream>
+#include <string>
 
 EAIFillTiming CurrentBotFillTiming = EAIFillTiming::FILLTIMING_ALLHUMANS;
 

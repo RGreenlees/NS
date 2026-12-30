@@ -317,7 +317,7 @@ struct AvHAIPlayer
 
 	AvHTeamNumber GetTeam() const;
 
-	void DEBUG_DrawPath();
+	void DEBUG_DrawPath(edict_t* OutputPlayer);
 
 	// Gets the location the bot is currently moving towards via MoveTo
 	Vector GetCurrentMoveDestination() const;
@@ -329,7 +329,7 @@ struct AvHAIPlayer
 	// NOTE: Weapon does not have to be a weapon in the bot's inventory, it will use any weapon type you pass in.
 	EAIAttackResult PerformAttackLOSCheck(const EAIWeaponId Weapon, const edict_t* Target);
 
-	void PrintDebugInfo();
+	void PrintDebugInfo(edict_t* OutputPlayer);
 
 	// Makes the bot hang around at their current position, looking around for threats. MaxRadius determines if the bot will shuffle around within the area randomly.
 	// If MaxRadius is 0 then the bot won't move, they'll stand still and look around for threats.

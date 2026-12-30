@@ -16,6 +16,8 @@
 
 #include <dlls/cbase.h>       // Core base entity classes (CBaseEntity)
 #include "AvHAIPlayerUtil.h"
+#include <cfloat>
+#include <cstring>
 
 // Be very careful if you're access this directly, prefer to use the handles array where possible
 std::unordered_map<uint32_t, DynamicMapObject> DynamicMapObjects;
@@ -177,7 +179,7 @@ bool AIMAP_PopulateDynamicDoorObject(edict_t* DoorObject)
 		NewObject.Targets.push_back(Target->edict());
 	}
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -233,7 +235,7 @@ bool AIMAP_PopulateDynamicTrainObject(edict_t* TrainObject)
 		NewObject.Targets.push_back(Target->edict());
 	}
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -368,7 +370,7 @@ bool AIMAP_PopulateDynamicPlatObject(edict_t* PlatObject)
 
 	NewObject.State = EAIDynamicMapObjectState::OBJECTSTATE_START;
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -429,7 +431,7 @@ bool AIMAP_PopulateDynamicButtonObject(edict_t* ButtonObject)
 	NewObject.NextStopIndex = (NewObject.StopPoints.size() > 1) ? 1 : 0;
 	NewObject.State = EAIDynamicMapObjectState::OBJECTSTATE_START;
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -465,7 +467,7 @@ bool AIMAP_PopulateDynamicWeldableObject(edict_t* WeldableObject)
 
 	NewObject.StopPoints.push_back(DummyStop);
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -502,7 +504,7 @@ bool AIMAP_PopulateDynamicTriggerObject(edict_t* TriggerObject)
 	NewObject.State = EAIDynamicMapObjectState::OBJECTSTATE_START;
 	NewObject.NextStopIndex = (NewObject.StopPoints.size() > 1) ? 1 : 0;
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -544,7 +546,7 @@ bool AIMAP_PopulateDynamicBreakableObject(edict_t* BreakableObject)
 
 	NewObject.State = EAIDynamicMapObjectState::OBJECTSTATE_START;
 
-	DynamicMapObjects.try_emplace(NextDynamicObjectIndex, NewObject);
+	DynamicMapObjects.emplace(NextDynamicObjectIndex, NewObject);
 
 	NextDynamicObjectIndex++;
 
@@ -3163,23 +3165,24 @@ DynamicMapObjectHandle AIMAP_GetTriggerReachableFromPlatform(const DynamicMapObj
 	return NullHandle;
 }
 
-void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
+void DEBUG_PrintObjectInfo(edict_t* OutputPlayer, const DynamicMapObjectHandle& ObjectHandle)
 {
-	char buf[511];
-	char interbuf[164];
+	constexpr size_t MaxTriggerInfoLength = 400; // HUD messages can't be longer than 511 characters, so leave some room for the best trigger
+
+	string DebugText;
+	char interbuf[256];
 
 	const DynamicMapObject* Object = ObjectHandle.GetObjectRef();
 
 	if (!Object) { return; }
 
-	edict_t* ListenEdict = INDEXENT(1);
+	if (FNullEnt(OutputPlayer)) { return; }
 
-	if (FNullEnt(ListenEdict)) { return; }
-
-	Vector ListenEdictPosition = UTIL_GetFloorUnderEntity(ListenEdict);
+	Vector OutputPlayerPosition = UTIL_GetFloorUnderEntity(OutputPlayer);
 	Vector ObjectLocation = UTIL_GetCentreOfEntity(Object->Edict);
 
-	sprintf(buf, "Info for %s (%s):\n\n", (Object->Edict->v.targetname != 0) ? STRING(Object->Edict->v.targetname) : "Unnamed", STRING(Object->Edict->v.classname));
+	snprintf(interbuf, sizeof(interbuf), "Info for %s (%s):\n\n", (Object->Edict->v.targetname != 0) ? STRING(Object->Edict->v.targetname) : "Unnamed", STRING(Object->Edict->v.classname));
+	DebugText = interbuf;
 
 	string CurrentType;
 
@@ -3189,7 +3192,7 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 
 		if (!vIsZero(DisembarkPoint))
 		{
-			UTIL_DrawLine(ListenEdict, ObjectLocation, DisembarkPoint, 0, 0, 128);
+			UTIL_DrawLine(OutputPlayer, ObjectLocation, DisembarkPoint, 0, 0, 128);
 		}
 	}
 
@@ -3215,8 +3218,8 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 			break;
 	}
 
-	sprintf(interbuf, "Type: %s\n", CurrentType.c_str());
-	strcat(buf, interbuf);
+	snprintf(interbuf, sizeof(interbuf), "Type: %s\n", CurrentType.c_str());
+	DebugText += interbuf;
 
 	string CurrentState;
 
@@ -3242,36 +3245,37 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 			break;
 	}
 
-	sprintf(interbuf, "State: %s\n", CurrentState.c_str());
-	strcat(buf, interbuf);
+	snprintf(interbuf, sizeof(interbuf), "State: %s\n", CurrentState.c_str());
+	DebugText += interbuf;
 
-	sprintf(interbuf, "Is Active: %s\n", (Object->bIsActive) ? "True" : "False");
-	strcat(buf, interbuf);
+	snprintf(interbuf, sizeof(interbuf), "Is Active: %s\n", (Object->bIsActive) ? "True" : "False");
+	DebugText += interbuf;
 
-	sprintf(interbuf, "Current Stop: %s\n", (Object->GetCurrentStop()) ? vToString(Object->GetCurrentStop()->StopLocation) : "NONE");
-	strcat(buf, interbuf);
+	snprintf(interbuf, sizeof(interbuf), "Current Stop: %s\n", (Object->GetCurrentStop()) ? vToString(Object->GetCurrentStop()->StopLocation) : "NONE");
+	DebugText += interbuf;
 
-	sprintf(interbuf, "Next Stop: %s\n", (Object->GetNextStop() != nullptr) ? vToString(Object->GetNextStop()->StopLocation) : "NONE");
-	strcat(buf, interbuf);
+	snprintf(interbuf, sizeof(interbuf), "Next Stop: %s\n", (Object->GetNextStop() != nullptr) ? vToString(Object->GetNextStop()->StopLocation) : "NONE");
+	DebugText += interbuf;
 
-	UTIL_DrawHUDText(ListenEdict, 0, 0.1, 0.1f, 255, 255, 255, buf);
+	UTIL_DrawHUDText(OutputPlayer, 0, 0.1, 0.1f, 255, 255, 255, DebugText.c_str());
 
 	if (!Object->StopPoints.empty())
 	{
 		Vector NextStop = Object->StopPoints[Object->NextStopIndex].StopLocation;
 
-		UTIL_DrawLine(ListenEdict, ObjectLocation, NextStop, 0, 0, 255);
+		UTIL_DrawLine(OutputPlayer, ObjectLocation, NextStop, 0, 0, 255);
 	}
 
-	sprintf(buf, "Trigger States:\n\n");
+	DebugText = "Trigger States:\n\n";
 
 	if (Object->Triggers.size() == 0)
 	{
-		sprintf(interbuf, "NONE");
-		strcat(buf, interbuf);
-		UTIL_DrawHUDText(ListenEdict, 1, 0.6, 0.1f, 255, 255, 255, buf);
+		DebugText += "NONE";
+		UTIL_DrawHUDText(OutputPlayer, 1, 0.6, 0.1f, 255, 255, 255, DebugText.c_str());
 		return;
 	}
+
+	int NumTriggersNotShown = 0;
 
 	for (auto it = Object->Triggers.begin(); it != Object->Triggers.end(); it++)
 	{
@@ -3281,8 +3285,10 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 
 		if (!ThisTrigger || !ThisTrigger->IsValid()) { continue; }
 
-		sprintf(interbuf, "Trigger %s (%s):\n", (ThisTrigger->Edict->v.targetname != 0) ? STRING(ThisTrigger->Edict->v.targetname) : "Unnamed", STRING(ThisTrigger->Edict->v.classname));
-		strcat(buf, interbuf);
+		string TriggerText;
+
+		snprintf(interbuf, sizeof(interbuf), "Trigger %s (%s):\n", (ThisTrigger->Edict->v.targetname != 0) ? STRING(ThisTrigger->Edict->v.targetname) : "Unnamed", STRING(ThisTrigger->Edict->v.classname));
+		TriggerText += interbuf;
 
 		switch (ThisTrigger->State)
 		{
@@ -3303,8 +3309,8 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 				break;
 		}
 
-		sprintf(interbuf, "State: %s\n", CurrentState.c_str());
-		strcat(buf, interbuf);
+		snprintf(interbuf, sizeof(interbuf), "State: %s\n", CurrentState.c_str());
+		TriggerText += interbuf;
 
 		switch (ThisTrigger->Type)
 		{
@@ -3334,26 +3340,40 @@ void DEBUG_PrintObjectInfo(const DynamicMapObjectHandle& ObjectHandle)
 				break;
 		}
 
-		sprintf(interbuf, "Activation Method: %s\n", CurrentState.c_str());
-		strcat(buf, interbuf);
+		snprintf(interbuf, sizeof(interbuf), "Activation Method: %s\n", CurrentState.c_str());
+		TriggerText += interbuf;
 
-		sprintf(interbuf, "Is Active: %s\n\n", (ThisTrigger->bIsActive) ? "True" : "False");
-		strcat(buf, interbuf);
+		snprintf(interbuf, sizeof(interbuf), "Is Active: %s\n\n", (ThisTrigger->bIsActive) ? "True" : "False");
+		TriggerText += interbuf;
+
+		if (DebugText.length() + TriggerText.length() > MaxTriggerInfoLength)
+		{
+			NumTriggersNotShown++;
+			continue;
+		}
+
+		DebugText += TriggerText;
+	}
+
+	if (NumTriggersNotShown > 0)
+	{
+		snprintf(interbuf, sizeof(interbuf), "...and %d more\n\n", NumTriggersNotShown);
+		DebugText += interbuf;
 	}
 
 	const NavAgentProfile* NavProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_MARINE);
 
-	const DynamicMapObjectHandle BestTrigger = AIMAP_GetBestTriggerForObject(NavProfile, ObjectHandle, ListenEdictPosition);
+	const DynamicMapObjectHandle BestTrigger = AIMAP_GetBestTriggerForObject(NavProfile, ObjectHandle, OutputPlayerPosition);
 
 	if (const DynamicMapObject* BestTriggerRef = BestTrigger.GetObjectRef())
 	{
-		sprintf(interbuf, "Best Trigger: %s", BestTriggerRef->ObjectName);
-		strcat(buf, interbuf);
+		snprintf(interbuf, sizeof(interbuf), "Best Trigger: %s", BestTriggerRef->ObjectName);
+		DebugText += interbuf;
 
-		UTIL_DrawLine(ListenEdict, ListenEdict->v.origin, UTIL_GetClosestPointOnEntityToLocation(ListenEdict->v.origin, BestTriggerRef->Edict), 128, 0, 0);
+		UTIL_DrawLine(OutputPlayer, OutputPlayer->v.origin, UTIL_GetClosestPointOnEntityToLocation(OutputPlayer->v.origin, BestTriggerRef->Edict), 128, 0, 0);
 	}
 
-	UTIL_DrawHUDText(INDEXENT(1), 1, 0.6, 0.1f, 255, 255, 255, buf);
+	UTIL_DrawHUDText(OutputPlayer, 1, 0.6, 0.1f, 255, 255, 255, DebugText.c_str());
 }
 
 void DynamicMapObject::ClearTemporaryObstacles()

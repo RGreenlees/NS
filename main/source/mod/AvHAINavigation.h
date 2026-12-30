@@ -435,7 +435,7 @@ bool AINAV_TraceMovementSegment(const Vector MoveOrigin, const Vector Direction,
 // From the given start point, determine how high up the bot needs to climb to get to climb end. Will allow the bot to climb over railings
 float AINAV_FindZHeightForClimb(const Vector ClimbStart, const Vector ClimbEnd, const int HullNum);
 
-void AINAV_DrawPath(const AvHAIPath* Path, float DrawTime = 0.0f);
+void AINAV_DrawPath(edict_t* OutputPlayer, const AvHAIPath* Path, float DrawTime = 0.0f);
 
 char* UTIL_MovementTaskTypeToChar(const EAIMovementTaskType TaskType);
 
