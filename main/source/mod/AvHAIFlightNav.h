@@ -71,10 +71,14 @@ uint32_t AIFLIGHT_GetObstacleRevision();
 
 // Finds a path between two points, and puts it in OutPoints. Returns false if there isn't one.
 // Uses the profile's standing hull wherever possible, and only uses the crouching hull where there's no other way through.
+// Stays at least 32 units above the floor where there's enough headroom, except close to the start and end points or when swimming.
 // Portal movement and obstacle flags must be included by the profile and clear of exclusions.
 // Blocked endpoints snap to the nearest point in an allowed hull.
 // The last point must be within MaxShortfall world units of the resolved target.
 bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, const NavAgentProfile& Profile, float MaxShortfall, std::vector<FlightPathNode>& OutPoints);
+
+// Finds the nearest place to Location which has enough space for the profile to fly in. Returns false if there's nothing within MaxDistance.
+bool AIFLIGHT_FindNearestOpenPoint(const Vector& Location, const NavAgentProfile& Profile, float MaxDistance, Vector& OutLocation);
 
 // Checks if there is a path between two points without working out what it is, which is much quicker than AIFLIGHT_FindPath.
 // Uses the same endpoint snapping and shortfall rules.

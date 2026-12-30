@@ -51,8 +51,16 @@
 // While playing:
 //  - Doors, weldables etc. don't rebuild anything. They set flags on the portals they cover (AIFLIGHT_AddBlockingEdict),
 //    and paths avoid any portal with flags the bot isn't allowed to use.
-//  - Paths are found with an A* search through the portals (FlightGraph::FindPath), then straightened out by skipping
+//  - Paths are found with an A* search from cell to cell (FlightGraph::FindPath), then straightened out by skipping
 //    any points which aren't needed (FlightGraph::ShortcutPath).
+//  - Both steps try to stay clear of the floor. Portals know how high up they are, so the search avoids the low ones where
+//    there's an alternative, and ShortcutPath won't take a shortcut which is lower than the points it skips.
+//  - The straightest path touches every corner it goes around. The last step moves it away from walls and corners where there's
+//    space (FlightGraph::WidenPath), so the bot doesn't catch on them if it's slightly off course.
+//
+// Performance:
+//  The search runs while people are playing, including in debug builds, where every use of a std::vector or std::array is
+//  slow due to the extra checks. The code which runs thousands of times per path uses plain pointers for this reason.
 //
 // Terms used in this file:
 //  - Hull: the collision size. 0 is a point (not used here), 1 is a standing human, 2 is large (e.g. Onos), 3 is small (e.g. crouching humans).
@@ -76,6 +84,25 @@ static constexpr int kMaxFlightTreeDepth = 512; // How deep we can go into the c
 static constexpr int kMaxFlightTreeVisits = 8000000; // How many clipnodes we can visit in total before we treat the BSP as invalid or too complex
 static constexpr double kPortalAreaEpsilon = 0.001; // Openings smaller than this can't be flown through
 static constexpr double kGeometryEpsilon = 1e-8; // Tolerance for deciding which side of a plane a point is on
+static constexpr double kEngineTraceEpsilon = 0.03125; // How far from a plane the engine stops when tracing a line (DIST_EPSILON)
+
+// How paths stay clear of the floor
+static constexpr double kFloorClearance = 32.0; // How far to stay above the floor when flying, if there is enough headroom
+static constexpr double kCeilingClearance = 8.0; // How much space to leave above us when moving up to avoid the floor
+static constexpr double kLowFlightPenalty = 2.0; // Flying right along the floor counts as this much extra distance, e.g. 2 makes it 3x as far
+static constexpr double kMinTakeOffDistance = 128.0; // Don't bother gaining height for a direct flight which is shorter than this
+static constexpr double kTakeOffRunUp = 64.0; // How far to travel while climbing away from the floor, or coming back down to it
+static constexpr double kFloorCheckInterval = 32.0; // How often to measure the height of the floor along a line
+static constexpr double kMaxClearanceDetour = 1.5; // If we can fly straight there, don't go further than this many times the distance just to stay high
+static constexpr int kMaxRaiseDepth = 2; // How many times a straight line can be split to lift it over a raised area of floor
+static constexpr int kMaxShortcutMisses = 3; // How many points in a row can be out of sight before we stop looking for a shortcut
+
+// How paths stay clear of walls and corners
+static constexpr double kWallClearance = 16.0; // How far to stay from walls and corners, if there is enough space
+static constexpr double kTightSpotDistance = 10.0; // Only add extra points to a path to go around things which are closer than this
+static constexpr double kMinWallAdjustment = 1.0; // Don't bother moving a point by less than this
+static constexpr int kMaxWidenAttempts = 3; // How many times to try moving a point, halving the distance each time
+static constexpr int kMaxWidenDepth = 3; // How many times a straight line can be split to go around corners which are too close
 
 // Prints the reason to the console. Always returns false, so callers can report the error and exit in one line.
 bool AIFLIGHT_ReportLoadError(const char* MapName, const char* Message)
@@ -781,6 +808,52 @@ FlightPoint AIFLIGHT_ToFlightPoint(const Vector& Point)
 	return {Point.x, Point.y, Point.z};
 }
 
+// Returns the distance between two points. Takes pointers as this is used heavily by the path search (see "Performance" at the top).
+double AIFLIGHT_GetDistance(const double* PointA, const double* PointB)
+{
+	const double DeltaX = PointA[0] - PointB[0];
+	const double DeltaY = PointA[1] - PointB[1];
+	const double DeltaZ = PointA[2] - PointB[2];
+
+	return std::sqrt(DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ);
+}
+
+// Returns a vector of the same direction with a length of 1.
+FlightPoint AIFLIGHT_GetNormalized(const FlightPoint& Direction)
+{
+	const double Length = std::sqrt(AIFLIGHT_DotProduct(Direction, Direction));
+
+	if (Length <= kGeometryEpsilon) { return Direction; }
+
+	return {Direction[0] / Length, Direction[1] / Length, Direction[2] / Length};
+}
+
+// Returns a vector pointing the opposite way.
+FlightPoint AIFLIGHT_GetReversed(const FlightPoint& Direction)
+{
+	return {-Direction[0], -Direction[1], -Direction[2]};
+}
+
+// Works out which directions are to our right and above us when travelling along Direction, which must be normalized.
+void AIFLIGHT_GetSideDirections(const FlightPoint& Direction, FlightPoint& OutRight, FlightPoint& OutUp)
+{
+	// If we're going straight up or down then any sideways direction will do
+	const bool bIsVertical = std::abs(Direction[2]) > 0.99;
+
+	OutRight = (bIsVertical)
+		? FlightPoint{1, 0, 0}
+		: AIFLIGHT_GetNormalized({Direction[1], -Direction[0], 0});
+
+	OutUp = AIFLIGHT_GetNormalized(AIFLIGHT_CrossProduct(OutRight, Direction));
+}
+
+// Works out how high above the floor we should be, given how much open space there is between the floor and ceiling.
+double AIFLIGHT_GetIdealFloorClearance(double Headroom)
+{
+	// In a tight space like a vent, stay near the middle rather than scraping along the ceiling
+	return std::min(kFloorClearance, std::max(Headroom * 0.5, Headroom - kCeilingClearance));
+}
+
 // Returns the direction which a flat shape is facing. The length of the result is twice the shape's area.
 FlightPoint AIFLIGHT_GetPolygonAreaNormal(const FlightPolygon& Face)
 {
@@ -1047,15 +1120,23 @@ struct FlightCell
 
 	// Finds which part of a straight line is inside the cell. OutEnter and OutExit are how far along the line it goes in and out,
 	// where 0 is Start and 1 is End. Returns false if the line misses the cell completely.
-	bool ClipSegment(FlightPoint Start, FlightPoint End, double& OutEnter, double& OutExit) const
+	bool ClipSegment(const FlightPoint& Start, const FlightPoint& End, double& OutEnter, double& OutExit) const
 	{
 		// Start with the whole line, and trim it down using each plane
 		OutEnter = 0;
 		OutExit = 1;
-		for (const auto& Plane : Planes)
+
+		const double* StartData = Start.data();
+		const double* EndData = End.data();
+		const FlightPlane* PlaneData = Planes.data();
+		const int NumPlanes = int(Planes.size());
+
+		for (int i = 0; i < NumPlanes; i++)
 		{
-			const auto From = Plane.Distance(Start) + kGeometryEpsilon;
-			const auto To = Plane.Distance(End) + kGeometryEpsilon;
+			const double* Normal = PlaneData[i].Normal.data();
+			const double Offset = kGeometryEpsilon - PlaneData[i].DistanceFromOrigin;
+			const double From = Normal[0] * StartData[0] + Normal[1] * StartData[1] + Normal[2] * StartData[2] + Offset;
+			const double To = Normal[0] * EndData[0] + Normal[1] * EndData[1] + Normal[2] * EndData[2] + Offset;
 
 			// Both ends are outside of this face, so none of the line can be inside the cell
 			if (From < 0 && To < 0) { return false; }
@@ -1157,7 +1238,7 @@ struct FlightCell
 // A connection between two cells. The opening is empty if it links two different hulls, in which case the centre is the transition point.
 struct FlightPortal
 {
-	// Middle of the opening, which paths will go through
+	// Middle of the opening
 	FlightPoint Center;
 
 	// The cells on either side. For openings, the first is the one in front of the normal
@@ -1175,6 +1256,15 @@ struct FlightPortal
 
 	// Combined flags of everything currently blocking this portal (e.g. NAV_FLAG_WELD). Zero if nothing is
 	unsigned int ObstacleFlags = 0;
+
+	// Where paths will go through the opening. This is the middle, or higher up if that's too close to the floor
+	FlightPoint PathPoint{};
+
+	// How far PathPoint is above the floor, up to a maximum of kFloorClearance. Always zero in water, where it doesn't matter
+	double FloorClearance = 0;
+
+	// How much closer PathPoint is to the floor than we'd like, from 0 (high enough) to 1 (touching the floor)
+	double FloorPenalty = 0;
 
 	// Returns true if a straight line goes through the opening. Doesn't count if it only touches the edge.
 	bool CrossesInterior(FlightPoint From, FlightPoint To) const
@@ -1238,6 +1328,167 @@ struct FlightWaypoint
 {
 	FlightPoint Position;
 	int Cell;
+
+	// How far this is above the floor, up to a maximum of kFloorClearance
+	double FloorClearance = 0;
+
+	// A point just above the floor directly below this one, and the cell it's in. Used to check that a shortcut doesn't pass too
+	// close to the floor. The cell is -1 if there isn't one.
+	FlightPoint LowPosition{};
+	int LowCell = -1;
+};
+
+// The path search's record of a cell: the best way found of getting there, and what it cost.
+struct FlightSearchNode
+{
+	// Which search this was last used by. Anything left over from an earlier search is reset the first time it's needed, which saves
+	// having to clear thousands of these before each search
+	uint32_t SearchId = 0;
+
+	// Cost of getting here. Paths are compared by how far they travel using the fallback hull (i.e. crouched) first, and the total
+	// distance is only used if those are equal. This means we'll always prefer to crouch as little as possible, even if that makes
+	// the path longer
+	double FallbackCost = 0;
+	double TotalCost = 0;
+
+	// TotalCost plus the straight line distance to the end, which is the least that a path going through here could cost
+	double EstimatedCost = 0;
+
+	// Where we entered the cell
+	double Position[3] = {0, 0, 0};
+
+	// The portal we came in through, and the cell on the other side of it. Both are -1 if this is where the path starts
+	int EntryPortal = -1;
+	int PreviousCell = -1;
+
+	// Where this is in the queue, or -1 if it isn't in there
+	int QueueIndex = -1;
+
+	// Index into the list of goals, or -1 if this isn't one
+	int GoalIndex = -1;
+};
+
+// Keeps track of the cells which the path search still has to look at, and always gives us the most promising one next.
+//
+// This is a binary heap, the same as std::priority_queue. The differences are that a cell can be moved forward if we find a better way
+// of getting to it, instead of being added again, and that it isn't slowed down by the checks which std containers have in debug builds.
+struct FlightSearchQueue
+{
+	std::vector<FlightSearchNode> Nodes; // One for each cell. These are kept between searches, to avoid allocating memory each time
+	std::vector<int> Queue; // Cells waiting to be looked at. Each entry is better than the ones at (index * 2) + 1 and (index * 2) + 2
+	int NumQueued = 0; // How many entries of Queue are in use
+	uint32_t SearchId = 0; // Changes with every search
+
+	// Gets ready for a new search.
+	void Reset(size_t NumCells)
+	{
+		if (Nodes.size() != NumCells)
+		{
+			Nodes.assign(NumCells, FlightSearchNode());
+			Queue.assign(NumCells, 0);
+			SearchId = 0;
+		}
+
+		SearchId++;
+		NumQueued = 0;
+	}
+
+	// Returns the record for a cell, resetting it first if this is the first time it's been used in this search.
+	FlightSearchNode& GetNode(int Cell)
+	{
+		FlightSearchNode& Node = Nodes.data()[Cell];
+
+		if (Node.SearchId != SearchId)
+		{
+			Node = FlightSearchNode();
+			Node.SearchId = SearchId;
+			Node.FallbackCost = std::numeric_limits<double>::infinity();
+			Node.TotalCost = std::numeric_limits<double>::infinity();
+		}
+
+		return Node;
+	}
+
+	// Adds a cell to the queue. If it's already there, moves it forward to match its new cost.
+	void AddOrUpdate(int Cell)
+	{
+		FlightSearchNode* NodeData = Nodes.data();
+		int* QueueData = Queue.data();
+
+		int Index = NodeData[Cell].QueueIndex;
+
+		if (Index < 0)
+		{
+			Index = NumQueued;
+			NumQueued++;
+		}
+
+		// Swap places with the entry above until we reach one which is better than us
+		while (Index > 0)
+		{
+			const int ParentIndex = (Index - 1) / 2;
+			const int ParentCell = QueueData[ParentIndex];
+
+			if (!IsBetter(NodeData[Cell], NodeData[ParentCell])) { break; }
+
+			QueueData[Index] = ParentCell;
+			NodeData[ParentCell].QueueIndex = Index;
+			Index = ParentIndex;
+		}
+
+		QueueData[Index] = Cell;
+		NodeData[Cell].QueueIndex = Index;
+	}
+
+	// Takes the best cell out of the queue and returns it. Don't call this if the queue is empty.
+	int RemoveBest()
+	{
+		FlightSearchNode* NodeData = Nodes.data();
+		int* QueueData = Queue.data();
+
+		const int BestCell = QueueData[0];
+		NodeData[BestCell].QueueIndex = -1;
+		NumQueued--;
+
+		if (NumQueued == 0) { return BestCell; }
+
+		// Fill the gap with the last entry, then swap it with the better of the two below it until it's back in the right place
+		const int MovedCell = QueueData[NumQueued];
+		int Index = 0;
+
+		for (;;)
+		{
+			int ChildIndex = (Index * 2) + 1;
+
+			if (ChildIndex >= NumQueued) { break; }
+
+			if (ChildIndex + 1 < NumQueued && IsBetter(NodeData[QueueData[ChildIndex + 1]], NodeData[QueueData[ChildIndex]]))
+			{
+				ChildIndex++;
+			}
+
+			const int ChildCell = QueueData[ChildIndex];
+
+			if (!IsBetter(NodeData[ChildCell], NodeData[MovedCell])) { break; }
+
+			QueueData[Index] = ChildCell;
+			NodeData[ChildCell].QueueIndex = Index;
+			Index = ChildIndex;
+		}
+
+		QueueData[Index] = MovedCell;
+		NodeData[MovedCell].QueueIndex = Index;
+
+		return BestCell;
+	}
+
+	// Returns true if A should be looked at before B.
+	static bool IsBetter(const FlightSearchNode& NodeA, const FlightSearchNode& NodeB)
+	{
+		if (NodeA.FallbackCost != NodeB.FallbackCost) { return NodeA.FallbackCost < NodeB.FallbackCost; }
+
+		return NodeA.EstimatedCost < NodeB.EstimatedCost;
+	}
 };
 
 // Converts a hull index to a bit, so several hulls can be combined in one value.
@@ -1245,6 +1496,165 @@ constexpr unsigned int AIFLIGHT_GetHullMask(int Hull)
 {
 	return 1U << Hull;
 }
+
+// A brush model placed in the world, for a specific hull.
+struct FlightModel
+{
+	// The first clipnode to check, or the contents if the whole model is the same
+	int Root;
+
+	// How far the model has been moved from where it is in the BSP
+	FlightPoint Origin;
+	FlightBounds Bounds;
+
+	// Which way the model's own X, Y and Z axes point in the world
+	std::array<FlightPoint, 3> Axes;
+
+	// False if the axes can be ignored, which is quicker
+	bool bRotated = false;
+	bool bSealing = false; // Splits the graph, but is only solid while it has been registered as a blocker
+
+	// Converts one of the model's planes to where it is in the world, allowing for the model being moved or rotated.
+	FlightPlane ToWorld(FlightPlane Plane) const
+	{
+		if (!bRotated)
+		{
+			Plane.DistanceFromOrigin += AIFLIGHT_DotProduct(Plane.Normal, Origin);
+			return Plane;
+		}
+
+		FlightPoint Normal{};
+		for (int Axis = 0; Axis < 3; Axis++)
+		{
+			Normal = AIFLIGHT_AddScaled(Normal, Axes[Axis], Plane.Normal[Axis]);
+		}
+
+		return {Normal, Plane.DistanceFromOrigin + AIFLIGHT_DotProduct(Normal, Origin)};
+	}
+};
+
+// The axes of a model which hasn't been rotated.
+const std::array<FlightPoint, 3> kIdentityAxes{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+// Places a brush model in the world, ready to be used for one hull.
+FlightModel AIFLIGHT_MakeFlightModel(const dmodel_t& Model, const Vector& Origin, int Hull, const std::array<FlightPoint, 3>& Axes = kIdentityAxes)
+{
+	FlightModel Result{Model.headnode[Hull], AIFLIGHT_ToFlightPoint(Origin), {}, Axes, Axes != kIdentityAxes};
+	const auto& Mins = Model.mins;
+	const auto& Maxs = Model.maxs;
+
+	// Allow for the expanded hull and the padding around BSP model bounds.
+	for (int i = 0; i < 3; i++)
+	{
+		// Work out the box which the model fits in once it has been rotated. Each of the model's own axes can add to its size in any direction.
+		Result.Bounds.Mins[i] = Result.Bounds.Maxs[i] = Result.Origin[i];
+		for (int Axis = 0; Axis < 3; Axis++)
+		{
+			const double Lower = (Mins[Axis] - 64.0) * Axes[Axis][i];
+			const double Upper = (Maxs[Axis] + 64.0) * Axes[Axis][i];
+			Result.Bounds.Mins[i] += std::min(Lower, Upper);
+			Result.Bounds.Maxs[i] += std::max(Lower, Upper);
+		}
+	}
+
+	return Result;
+}
+
+// Everything permanently solid for one hull. Used to find out how far things are from the floor and ceiling.
+// Doors and other sealing brushes aren't included, as they could be somewhere else by the time a bot gets there.
+struct FlightSolids
+{
+	std::vector<FlightModel> Models; // The world is always first, followed by the brushes
+	FlightBoundsIndex BrushIndex; // For finding brushes by location. Doesn't include the world
+
+	// Returns how far we can go straight up or down from a point before hitting something solid, up to MaxDistance.
+	double GetOpenDistance(const FlightClipTree& Tree, const FlightPoint& Point, double MaxDistance, bool bUpwards) const
+	{
+		return GetOpenDistance(Tree, Point, {0, 0, bUpwards ? 1.0 : -1.0}, MaxDistance);
+	}
+
+	// Returns how far we can go in any direction from a point before hitting something solid, up to MaxDistance. Direction must be normalized.
+	double GetOpenDistance(const FlightClipTree& Tree, const FlightPoint& Point, const FlightPoint& Direction, double MaxDistance) const
+	{
+		return MaxDistance * GetOpenFraction(Tree, Point, AIFLIGHT_AddScaled(Point, Direction, MaxDistance));
+	}
+
+	// Returns how far along a line we can go before hitting something solid, where 0 is the start and 1 means we made it to the end.
+	double GetOpenFraction(const FlightClipTree& Tree, const FlightPoint& From, const FlightPoint& To) const
+	{
+		const FlightPoint Movement = AIFLIGHT_AddScaled(To, From, -1);
+		double OpenFraction = 1;
+
+		// The end is brought closer each time we hit something, so we always finish with the nearest
+		FindSolid(Tree, Models.front().Root, true, From.data(), Movement.data(), 0, OpenFraction, OpenFraction);
+
+		FlightBounds LineBounds{From, From};
+		LineBounds.Include({To, To});
+
+		BrushIndex.VisitOverlaps(LineBounds, 1U, [&](int Id)
+		{
+			const FlightModel& Brush = Models[Id];
+
+			if (!Brush.Bounds.Overlaps(LineBounds)) { return false; }
+
+			// It's quicker to move the line to where the brush is in the BSP than to move all of the brush's planes to the line
+			const FlightPoint LocalFrom = AIFLIGHT_AddScaled(From, Brush.Origin, -1);
+			FindSolid(Tree, Brush.Root, false, LocalFrom.data(), Movement.data(), 0, OpenFraction, OpenFraction);
+			return false;
+		});
+
+		return OpenFraction;
+	}
+
+private:
+	// Follows part of a line through a model's clipnodes. Returns true if it hits something solid, and sets OutFraction to how far along that is.
+	// The line starts at From and covers Movement in total, and we only look at the part between StartFraction and EndFraction.
+	static bool FindSolid(const FlightClipTree& Tree, int NodeIndex, bool bIsWorld, const double* From, const double* Movement, double StartFraction, double EndFraction, double& OutFraction)
+	{
+		const dclipnode_t* NodeData = Tree.Nodes.data();
+		const FlightPlane* PlaneData = Tree.Planes.data();
+
+		while (NodeIndex >= 0)
+		{
+			const dclipnode_t& Node = NodeData[NodeIndex];
+			const FlightPlane& Plane = PlaneData[Node.planenum];
+			const double* Normal = Plane.Normal.data();
+
+			// Work out which side of the plane each end of the line is on
+			const double FromDistance = Normal[0] * From[0] + Normal[1] * From[1] + Normal[2] * From[2] - Plane.DistanceFromOrigin;
+			const double MovementDistance = Normal[0] * Movement[0] + Normal[1] * Movement[1] + Normal[2] * Movement[2];
+			const double StartDistance = FromDistance + MovementDistance * StartFraction;
+			const double EndDistance = FromDistance + MovementDistance * EndFraction;
+			const int StartSide = (StartDistance < 0) ? 1 : 0;
+			const int EndSide = (EndDistance < 0) ? 1 : 0;
+
+			// If they are on different sides, check the part of the line up to the plane first, and then carry on with the rest of it
+			if (StartSide != EndSide)
+			{
+				// The engine stops slightly before each plane rather than exactly on it. When flying almost parallel to a wall that can be several
+				// units early, which is enough to hit a corner that the line itself just misses. Do the same, so that we get the same answer.
+				const double DistanceToPlane = std::max(std::abs(StartDistance) - kEngineTraceEpsilon, 0.0);
+				const double CrossingFraction = StartFraction + (EndFraction - StartFraction) * (DistanceToPlane / std::abs(StartDistance - EndDistance));
+
+				if (FindSolid(Tree, AIFLIGHT_GetClipnodeChild(Node, StartSide), bIsWorld, From, Movement, StartFraction, CrossingFraction, OutFraction)) { return true; }
+
+				StartFraction = CrossingFraction;
+			}
+
+			NodeIndex = AIFLIGHT_GetClipnodeChild(Node, EndSide);
+		}
+
+		// We've reached the bottom of the tree, so this whole piece of the line has the same contents
+		const bool bIsSolid = (bIsWorld)
+			? !AIFLIGHT_IsTraversableContents(NodeIndex)
+			: NodeIndex == CONTENTS_SOLID;
+
+		if (!bIsSolid) { return false; }
+
+		OutFraction = StartFraction;
+		return true;
+	}
+};
 
 // All cells and portals for the map, and the path finding which uses them.
 struct FlightGraph
@@ -1257,6 +1667,10 @@ struct FlightGraph
 
 	// For finding portals by location
 	FlightBoundsIndex PortalIndex;
+
+	// The clipnodes, and everything solid in the map for each hull. Used for checking how far things are from the floor
+	const FlightClipTree* ClipTree = nullptr;
+	std::array<FlightSolids, MAX_MAP_HULLS> Solids;
 
 	// Goes up whenever a portal is blocked or unblocked, so that bots know to check their path again
 	uint32_t ObstacleRevision = 0;
@@ -1347,12 +1761,18 @@ struct FlightGraph
 		}
 	}
 
+	// Decides where paths should go through each portal, so that bots don't skim along the floor. Call once everything has been added.
+	void PlacePathPoints();
+
 	// Finds a path between two points. See AIFLIGHT_FindPath.
 	// PreferredHull is used wherever possible (usually standing), and FallbackHull only where it's needed (usually crouching).
 	bool FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall, const FlightPortalFilter& Filter, std::vector<FlightPathNode>& OutPoints) const;
 
 	// Checks if there is a path between two points, without the cost of finding it. See AIFLIGHT_IsPointReachable.
 	bool IsPointReachable(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall, const FlightPortalFilter& Filter) const;
+
+	// Finds the nearest place to Point where either hull fits, and moves Point there. Returns false if the map has nowhere for them to go.
+	bool MoveToNearestOpenPoint(FlightPoint& Point, int PreferredHull, int FallbackHull) const;
 
 private:
 	// Marks a group of cells which can all be reached from each other. Every cell in the group shares the same one, so checking
@@ -1371,6 +1791,28 @@ private:
 
 	// Which of those lists have been used so far, with one bit for each
 	mutable unsigned int CachedHullMasks = 0;
+
+	// Remembers where along a line we last entered a cell, so that CanFlyDirect doesn't keep checking the same ones.
+	// Query is which line it was for, which saves having to clear the whole list for each new line.
+	struct FlightCellVisit
+	{
+		size_t Query = 0;
+		double Enter = 0;
+	};
+
+	// The part of a line which is inside a cell, where 0 is the start of the line and 1 is the end
+	struct FlightCellSpan
+	{
+		int Cell;
+		double Enter;
+		double Exit;
+	};
+
+	// Working space for finding paths. Only kept here so that we don't have to allocate it each time
+	mutable FlightSearchQueue SearchQueue;
+	mutable std::vector<FlightCellVisit> CellVisits;
+	mutable std::vector<FlightCellSpan> PendingSpans;
+	mutable size_t CurrentQuery = 0;
 
 	// Clears all groups if they were worked out for different movement flags.
 	void SetComponentFilter(const FlightPortalFilter& Filter) const;
@@ -1398,7 +1840,41 @@ private:
 	// Moves a point to the nearest place inside any cell. Returns the cell, or -1 if none could be found.
 	int SnapEndpoint(FlightPoint& Point, int PreferredHull, unsigned int Hulls) const;
 
-	// Straightens out a path by removing any points which can be skipped.
+	// Returns any cell which contains the point, or -1 if it isn't inside one.
+	int FindCell(const FlightPoint& Point, int Hull) const;
+
+	// Creates a waypoint for a position within a cell, including how far it is above the floor.
+	FlightWaypoint MakeWaypoint(const FlightPoint& Position, int Cell) const;
+	FlightWaypoint MakeWaypoint(const FlightPoint& Position, int Cell, double FloorClearance) const;
+
+	// Finds a point directly above this one which is a comfortable distance from the floor. Returns false if there's no need or no room.
+	bool GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised) const;
+
+	// Finds a point part of the way from one waypoint to another. Returns false if it can't be reached directly from Origin.
+	bool GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint) const;
+
+	// Returns true if there is nothing in the way of a straight line between two points in the same hull.
+	bool CanFlyDirect(const FlightPoint& From, int FromCell, const FlightPoint& To, int ToCell, const FlightPortalFilter& Filter) const;
+
+	// Same as above, but also makes sure that the line doesn't pass closer to the floor than the waypoints themselves.
+	bool CanFlyClearOfFloor(const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter) const;
+
+	// Adds points between a waypoint and the next to lift the path over any areas where the floor is higher in between.
+	void RaiseLowSection(std::vector<FlightWaypoint>& Path, size_t SectionStart, const FlightPortalFilter& Filter, int Depth = 0) const;
+
+	// Moves a point on a path away from any walls and corners which are too close. Returns the same position if it's fine where it is.
+	FlightPoint GetWidenedPosition(const FlightPoint& Position, int Hull, const FlightPoint& Direction) const;
+
+	// Finds the first place between two waypoints where something is too close to the path. Returns false if there's plenty of space all the way.
+	bool FindTightSpot(const FlightWaypoint& From, const FlightWaypoint& To, FlightPoint& OutPosition) const;
+
+	// Adds points between a waypoint and the next to take the path around any corners which are too close to it.
+	void WidenSection(std::vector<FlightWaypoint>& Path, size_t SectionStart, const FlightPortalFilter& Filter, int Depth = 0) const;
+
+	// Moves a path away from walls and corners wherever there's space, so that being slightly off course doesn't make us catch on them.
+	void WidenPath(std::vector<FlightWaypoint>& Path, const FlightPortalFilter& Filter) const;
+
+	// Straightens out a path by removing any points which can be skipped, and keeps it off the floor where possible.
 	void ShortcutPath(std::vector<FlightWaypoint>& Path, const FlightPortalFilter& Filter) const;
 
 	// Calls Visit for each cell with a bounding box within a certain distance of a point, looking in the nearest areas first. Stops if Visit returns true.
@@ -1443,69 +1919,6 @@ private:
 		return bVisited ? bFound : SnappedCell >= 0 && Visit(SnappedCell);
 	}
 };
-
-// A brush model placed in the world, for a specific hull.
-struct FlightModel
-{
-	// The first clipnode to check, or the contents if the whole model is the same
-	int Root;
-
-	// How far the model has been moved from where it is in the BSP
-	FlightPoint Origin;
-	FlightBounds Bounds;
-
-	// Which way the model's own X, Y and Z axes point in the world
-	std::array<FlightPoint, 3> Axes;
-
-	// False if the axes can be ignored, which is quicker
-	bool bRotated = false;
-	bool bSealing = false; // Splits the graph, but is only solid while it has been registered as a blocker
-
-	// Converts one of the model's planes to where it is in the world, allowing for the model being moved or rotated.
-	FlightPlane ToWorld(FlightPlane Plane) const
-	{
-		if (!bRotated)
-		{
-			Plane.DistanceFromOrigin += AIFLIGHT_DotProduct(Plane.Normal, Origin);
-			return Plane;
-		}
-
-		FlightPoint Normal{};
-		for (int Axis = 0; Axis < 3; Axis++)
-		{
-			Normal = AIFLIGHT_AddScaled(Normal, Axes[Axis], Plane.Normal[Axis]);
-		}
-
-		return {Normal, Plane.DistanceFromOrigin + AIFLIGHT_DotProduct(Normal, Origin)};
-	}
-};
-
-// The axes of a model which hasn't been rotated.
-const std::array<FlightPoint, 3> kIdentityAxes{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
-
-// Places a brush model in the world, ready to be used for one hull.
-FlightModel AIFLIGHT_MakeFlightModel(const dmodel_t& Model, const Vector& Origin, int Hull, const std::array<FlightPoint, 3>& Axes = kIdentityAxes)
-{
-	FlightModel Result{Model.headnode[Hull], AIFLIGHT_ToFlightPoint(Origin), {}, Axes, Axes != kIdentityAxes};
-	const auto& Mins = Model.mins;
-	const auto& Maxs = Model.maxs;
-
-	// Allow for the expanded hull and the padding around BSP model bounds.
-	for (int i = 0; i < 3; i++)
-	{
-		// Work out the box which the model fits in once it has been rotated. Each of the model's own axes can add to its size in any direction.
-		Result.Bounds.Mins[i] = Result.Bounds.Maxs[i] = Result.Origin[i];
-		for (int Axis = 0; Axis < 3; Axis++)
-		{
-			const double Lower = (Mins[Axis] - 64.0) * Axes[Axis][i];
-			const double Upper = (Maxs[Axis] + 64.0) * Axes[Axis][i];
-			Result.Bounds.Mins[i] += std::min(Lower, Upper);
-			Result.Bounds.Maxs[i] += std::max(Lower, Upper);
-		}
-	}
-
-	return Result;
-}
 
 // Splits the open space of a hull into cells, and adds them to the graph along with the portals which connect them.
 struct FlightTree
@@ -1862,143 +2275,444 @@ struct FlightTree
 	}
 };
 
+// Moves the point where paths go through each portal further up the opening, if the middle is too close to the floor.
+void FlightGraph::PlacePathPoints()
+{
+	for (auto& Portal : Portals)
+	{
+		Portal.PathPoint = Portal.Center;
+		Portal.FloorClearance = 0;
+		Portal.FloorPenalty = 0;
+
+		// Swimmers can go along the bottom if they like
+		if (Portal.MovementFlag == static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_SWIM)) { continue; }
+
+		const FlightSolids& HullSolids = Solids[Cells[Portal.Cells[0]].Hull];
+		Portal.FloorClearance = HullSolids.GetOpenDistance(*ClipTree, Portal.Center, kFloorClearance, false);
+
+		// It's already high enough, which is the case for most portals
+		if (Portal.FloorClearance >= kFloorClearance) { continue; }
+
+		const double MaxCeilingDistance = kFloorClearance + kCeilingClearance - Portal.FloorClearance;
+		const double CeilingDistance = HullSolids.GetOpenDistance(*ClipTree, Portal.Center, MaxCeilingDistance, true);
+		const double IdealClearance = AIFLIGHT_GetIdealFloorClearance(Portal.FloorClearance + CeilingDistance);
+
+		if (Portal.FloorClearance >= IdealClearance) { continue; }
+
+		// We can only move within the opening, so find the direction along it which goes upwards. If the opening is a hole in a floor
+		// or ceiling then it's flat, so moving along it won't get us any higher. The same goes for portals between hulls.
+		const FlightPoint UpDirection = AIFLIGHT_AddScaled({0, 0, 1}, Portal.Normal, -Portal.Normal[2]);
+		const bool bCanMoveUp = !Portal.Opening.empty() && UpDirection[2] > 0.1;
+
+		if (bCanMoveUp)
+		{
+			// UpDirection gets shorter as the opening gets flatter, so this is how much of it we need to rise by one unit
+			double MoveAmount = (IdealClearance - Portal.FloorClearance) / UpDirection[2];
+			auto PreviousPoint = Portal.Opening.back();
+
+			// Check against each side of the opening, and stop just before we reach the edge
+			for (const auto& Point : Portal.Opening)
+			{
+				const auto EdgeNormal = AIFLIGHT_CrossProduct(Portal.Normal, AIFLIGHT_AddScaled(Point, PreviousPoint, -1));
+				const double EdgeDistance = AIFLIGHT_DotProduct(EdgeNormal, AIFLIGHT_AddScaled(PreviousPoint, Portal.Center, -1));
+				const double EdgeSpeed = AIFLIGHT_DotProduct(EdgeNormal, UpDirection);
+
+				// Only matters if we're moving towards this side
+				if (std::abs(EdgeSpeed) > kGeometryEpsilon && EdgeDistance / EdgeSpeed > 0)
+				{
+					MoveAmount = std::min(MoveAmount, 0.9 * EdgeDistance / EdgeSpeed);
+				}
+
+				PreviousPoint = Point;
+			}
+
+			Portal.PathPoint = AIFLIGHT_AddScaled(Portal.Center, UpDirection, MoveAmount);
+			Portal.FloorClearance = HullSolids.GetOpenDistance(*ClipTree, Portal.PathPoint, kFloorClearance, false);
+		}
+
+		Portal.FloorPenalty = AIFLIGHT_Clamp(1.0 - (Portal.FloorClearance / IdealClearance), 0.0, 1.0);
+	}
+}
+
+int FlightGraph::FindCell(const FlightPoint& Point, int Hull) const
+{
+	int FoundCell = -1;
+
+	VisitContainingCells(Point, AIFLIGHT_GetHullMask(Hull), [&](int CellIndex)
+	{
+		FoundCell = CellIndex;
+		return true;
+	});
+
+	return FoundCell;
+}
+
+FlightWaypoint FlightGraph::MakeWaypoint(const FlightPoint& Position, int Cell) const
+{
+	const FlightCell& ThisCell = Cells[Cell];
+
+	// The floor doesn't matter when swimming
+	const double FloorClearance = (ThisCell.bWater)
+		? 0.0
+		: Solids[ThisCell.Hull].GetOpenDistance(*ClipTree, Position, kFloorClearance, false);
+
+	return MakeWaypoint(Position, Cell, FloorClearance);
+}
+
+FlightWaypoint FlightGraph::MakeWaypoint(const FlightPoint& Position, int Cell, double FloorClearance) const
+{
+	FlightWaypoint Result;
+	Result.Position = Position;
+	Result.Cell = Cell;
+	Result.FloorClearance = FloorClearance;
+	Result.LowPosition = Position;
+	Result.LowCell = Cell;
+
+	// Stay one unit off the floor, so that we don't mistake touching it for being blocked by it
+	if (FloorClearance > 1.0)
+	{
+		Result.LowPosition[2] -= FloorClearance - 1.0;
+		Result.LowCell = FindCell(Result.LowPosition, Cells[Cell].Hull);
+	}
+
+	return Result;
+}
+
+bool FlightGraph::GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised) const
+{
+	const FlightCell& ThisCell = Cells[Waypoint.Cell];
+
+	if (ThisCell.bWater || Waypoint.FloorClearance >= kFloorClearance) { return false; }
+
+	const double MaxCeilingDistance = kFloorClearance + kCeilingClearance - Waypoint.FloorClearance;
+	const double CeilingDistance = Solids[ThisCell.Hull].GetOpenDistance(*ClipTree, Waypoint.Position, MaxCeilingDistance, true);
+	const double IdealClearance = AIFLIGHT_GetIdealFloorClearance(Waypoint.FloorClearance + CeilingDistance);
+	const double RaiseAmount = IdealClearance - Waypoint.FloorClearance;
+
+	// Not worth adding another point to the path for
+	if (RaiseAmount < 4.0) { return false; }
+
+	FlightPoint RaisedPosition = Waypoint.Position;
+	RaisedPosition[2] += RaiseAmount;
+
+	const int RaisedCell = FindCell(RaisedPosition, ThisCell.Hull);
+
+	if (RaisedCell < 0 || Cells[RaisedCell].bWater) { return false; }
+
+	// We know nothing solid is in the way, but there could be a closed door
+	if (!CanFlyDirect(Waypoint.Position, Waypoint.Cell, RaisedPosition, RaisedCell, Filter)) { return false; }
+
+	OutRaised = MakeWaypoint(RaisedPosition, RaisedCell, IdealClearance);
+	return true;
+}
+
+bool FlightGraph::GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint) const
+{
+	const double Distance = AIFLIGHT_GetDistance(From.Position.data(), To.Position.data());
+
+	if (Distance <= kGeometryEpsilon) { return false; }
+
+	// Don't use up more than a third of the distance, to leave room for doing the same at the other end
+	const double Fraction = std::min(kTakeOffRunUp / Distance, 1.0 / 3.0);
+	const FlightPoint Position = AIFLIGHT_AddScaled(From.Position, AIFLIGHT_AddScaled(To.Position, From.Position, -1), Fraction);
+	const int Cell = FindCell(Position, Cells[From.Cell].Hull);
+
+	if (Cell < 0 || !CanFlyDirect(Origin.Position, Origin.Cell, Position, Cell, Filter)) { return false; }
+
+	OutWaypoint = MakeWaypoint(Position, Cell);
+	return true;
+}
+
+// Starts from the first cell, and follows the line through each portal it crosses until it reaches the last one.
+bool FlightGraph::CanFlyDirect(const FlightPoint& From, int FromCell, const FlightPoint& To, int ToCell, const FlightPortalFilter& Filter) const
+{
+	// Cells are convex, so nothing can be in the way if both points are in the same one
+	if (FromCell == ToCell) { return true; }
+
+	if (CellVisits.size() != Cells.size())
+	{
+		CellVisits.assign(Cells.size(), FlightCellVisit());
+	}
+
+	const FlightCell* CellData = Cells.data();
+	const FlightPortal* PortalData = Portals.data();
+	FlightCellVisit* VisitData = CellVisits.data();
+	const int Hull = CellData[FromCell].Hull;
+
+	CurrentQuery++;
+	PendingSpans.clear();
+
+	double StartEnter;
+	double StartExit;
+	if (!CellData[FromCell].ClipSegment(From, To, StartEnter, StartExit)) { return false; }
+
+	PendingSpans.push_back({FromCell, StartEnter, StartExit});
+	VisitData[FromCell].Query = CurrentQuery;
+	VisitData[FromCell].Enter = 0;
+
+	// Cover the segment in order through portal-linked cells. A mere edge or point contact
+	// between cells cannot connect two spans.
+	for (size_t i = 0; i < PendingSpans.size(); i++)
+	{
+		const FlightCellSpan ThisSpan = PendingSpans[i];
+
+		// We've made it all the way to the end of the line. Lastly, make sure the engine agrees, as it's less precise than we are
+		if (ThisSpan.Cell == ToCell && ThisSpan.Exit == 1) { return Solids[Hull].GetOpenFraction(*ClipTree, From, To) >= 1; }
+
+		const int* ExitData = CellData[ThisSpan.Cell].Exits.data();
+		const int NumExits = int(CellData[ThisSpan.Cell].Exits.size());
+
+		for (int ExitNum = 0; ExitNum < NumExits; ExitNum++)
+		{
+			const int ExitIndex = ExitData[ExitNum];
+			const FlightPortal& Portal = PortalData[ExitIndex / 2];
+			const int Neighbor = Portal.Cells.data()[1 - ExitIndex % 2];
+
+			// Don't change hulls part-way along, or go through anything that's blocked
+			if (CellData[Neighbor].Hull != Hull || !Filter.Allows(Portal)) { continue; }
+
+			FlightCellVisit& NeighborVisit = VisitData[Neighbor];
+
+			// We've already reached this cell, and at least as early on
+			if (NeighborVisit.Query == CurrentQuery && NeighborVisit.Enter <= ThisSpan.Enter) { continue; }
+
+			double CellEnter;
+			double CellExit;
+			if (!CellData[Neighbor].ClipSegment(From, To, CellEnter, CellExit)) { continue; }
+
+			// The line has to be in both cells at the same time to go from one to the other
+			const double SpanEnter = std::max(ThisSpan.Enter, CellEnter);
+			if (SpanEnter > std::min(ThisSpan.Exit, CellExit) || (NeighborVisit.Query == CurrentQuery && NeighborVisit.Enter <= SpanEnter)) { continue; }
+
+			// It also has to go through the actual opening between them
+			if (!Portal.CrossesInterior(From, To)) { continue; }
+
+			NeighborVisit.Query = CurrentQuery;
+			NeighborVisit.Enter = SpanEnter;
+			PendingSpans.push_back({Neighbor, SpanEnter, CellExit});
+		}
+	}
+
+	return false;
+}
+
+bool FlightGraph::CanFlyClearOfFloor(const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter) const
+{
+	if (!CanFlyDirect(From.Position, From.Cell, To.Position, To.Cell, Filter)) { return false; }
+
+	// Now check a second line, which goes just above the floor at both ends. If anything is in the way of that one, then the floor must be
+	// higher somewhere in between. If the waypoints are already on the floor then this is the same line, so there's no need.
+	if (From.FloorClearance <= 1.0 && To.FloorClearance <= 1.0) { return true; }
+	if (From.LowCell < 0 || To.LowCell < 0) { return true; }
+
+	return CanFlyDirect(From.LowPosition, From.LowCell, To.LowPosition, To.LowCell, Filter);
+}
+
+void FlightGraph::RaiseLowSection(std::vector<FlightWaypoint>& Path, size_t SectionStart, const FlightPortalFilter& Filter, int Depth) const
+{
+	const FlightWaypoint From = Path[SectionStart];
+	const FlightWaypoint To = Path[SectionStart + 1];
+	const int Hull = Cells[From.Cell].Hull;
+	const int NumSteps = int(AIFLIGHT_GetDistance(From.Position.data(), To.Position.data()) / kFloorCheckInterval);
+	const FlightPoint Direction = AIFLIGHT_AddScaled(To.Position, From.Position, -1);
+
+	// Find where the line gets closest to the floor
+	FlightPoint LowestPoint{};
+	double LowestClearance = kFloorClearance;
+
+	for (int Step = 1; Step < NumSteps; Step++)
+	{
+		const FlightPoint Point = AIFLIGHT_AddScaled(From.Position, Direction, double(Step) / NumSteps);
+		const double Clearance = Solids[Hull].GetOpenDistance(*ClipTree, Point, kFloorClearance, false);
+
+		if (Clearance < LowestClearance)
+		{
+			LowestClearance = Clearance;
+			LowestPoint = Point;
+		}
+	}
+
+	if (LowestClearance >= kFloorClearance) { return; }
+
+	const int LowestCell = FindCell(LowestPoint, Hull);
+
+	if (LowestCell < 0) { return; }
+
+	// Now go over that point instead of through it, as long as we can still get there and back
+	FlightWaypoint Raised;
+
+	if (!GetRaisedWaypoint(MakeWaypoint(LowestPoint, LowestCell, LowestClearance), Filter, Raised)) { return; }
+	if (!CanFlyDirect(From.Position, From.Cell, Raised.Position, Raised.Cell, Filter)) { return; }
+	if (!CanFlyDirect(Raised.Position, Raised.Cell, To.Position, To.Cell, Filter)) { return; }
+
+	Path.insert(Path.begin() + SectionStart + 1, Raised);
+
+	if (Depth >= kMaxRaiseDepth) { return; }
+
+	// That has split the line in two, so check both halves. Do the second half first, so that adding points to it doesn't move the first
+	RaiseLowSection(Path, SectionStart + 1, Filter, Depth + 1);
+	RaiseLowSection(Path, SectionStart, Filter, Depth + 1);
+}
+
 // Paths from the A* search go through the middle of every portal, so they zig-zag even through open areas.
 // This finds which points can be skipped, by checking where the bot could fly in a straight line instead.
 void FlightGraph::ShortcutPath(std::vector<FlightWaypoint>& Path, const FlightPortalFilter& Filter) const
 {
-	if (Path.size() < 3) { return; }
+	if (Path.size() < 2) { return; }
 
-	// Remembers where along the line we last entered a cell, so that we don't keep checking the same ones.
-	// Query is which line it was for, which saves having to clear the whole list for each new line.
-	struct FlightCellVisit
-	{
-		size_t Query;
-		double Enter;
-	};
+	const FlightWaypoint Start = Path.front();
+	const FlightWaypoint End = Path.back();
 
-	// The part of the line which is inside a cell, where 0 is the start of the line and 1 is the end
-	struct FlightCellSpan
-	{
-		int Cell;
-		double Enter;
-		double Exit;
-	};
-
-	std::vector<FlightCellVisit> CellVisits(Cells.size());
-	std::vector<FlightCellSpan> PendingSpans;
-	size_t CurrentQuery = 0;
-	const int Hull = Cells[Path.front().Cell].Hull;
-
-	// Returns true if there is nothing in the way of a straight line between two points. Starts from the first cell, and follows
-	// the line through each portal it crosses until it reaches the last one.
-	const auto CanFlyDirect = [&](const FlightWaypoint& From, const FlightWaypoint& To)
-	{
-		// Cells are convex, so nothing can be in the way if both points are in the same one
-		if (From.Cell == To.Cell) { return true; }
-
-		CurrentQuery++;
-		PendingSpans.clear();
-		double StartEnter;
-		double StartExit;
-		if (!Cells[From.Cell].ClipSegment(From.Position, To.Position, StartEnter, StartExit)) { return false; }
-
-		PendingSpans.push_back({From.Cell, StartEnter, StartExit});
-		CellVisits[From.Cell] = {CurrentQuery, 0};
-
-		// Cover the segment in order through portal-linked cells. A mere edge or point contact
-		// between cells cannot connect two spans.
-		for (size_t i = 0; i < PendingSpans.size(); i++)
-		{
-			const auto ThisSpan = PendingSpans[i];
-
-			// We've made it all the way to the end of the line
-			if (ThisSpan.Cell == To.Cell && ThisSpan.Exit == 1) { return true; }
-
-			for (const auto ExitIndex : Cells[ThisSpan.Cell].Exits)
-			{
-				const auto& Portal = Portals[ExitIndex / 2];
-				const int Neighbor = Portal.Cells[1 - ExitIndex % 2];
-
-				// Don't change hulls part-way along, or go through anything that's blocked
-				if (Cells[Neighbor].Hull != Hull || !Filter.Allows(Portal)) { continue; }
-
-				auto& NeighborVisit = CellVisits[Neighbor];
-
-				// We've already reached this cell, and at least as early on
-				if (NeighborVisit.Query == CurrentQuery && NeighborVisit.Enter <= ThisSpan.Enter) { continue; }
-
-				double CellEnter;
-				double CellExit;
-				if (!Cells[Neighbor].ClipSegment(From.Position, To.Position, CellEnter, CellExit)) { continue; }
-
-				// The line has to be in both cells at the same time to go from one to the other
-				const auto SpanEnter = std::max(ThisSpan.Enter, CellEnter);
-				if (SpanEnter > std::min(ThisSpan.Exit, CellExit) || (NeighborVisit.Query == CurrentQuery && NeighborVisit.Enter <= SpanEnter)) { continue; }
-
-				// It also has to go through the actual opening between them
-				if (!Portal.CrossesInterior(From.Position, To.Position)) { continue; }
-
-				NeighborVisit = {CurrentQuery, SpanEnter};
-				PendingSpans.push_back({Neighbor, SpanEnter, CellExit});
-			}
-		}
-
-		return false;
-	};
-
-	// Try the best case first, which is going straight from start to finish
-	if (CanFlyDirect(Path.front(), Path.back()))
+	// If we're only going a short way then just go straight there
+	if (AIFLIGHT_GetDistance(Start.Position.data(), End.Position.data()) < kMinTakeOffDistance
+		&& CanFlyDirect(Start.Position, Start.Cell, End.Position, End.Cell, Filter))
 	{
 		Path.erase(Path.begin() + 1, Path.end() - 1);
 		return;
 	}
 
-	// Find the shortest subsequence of the A* waypoints that can be joined by straight segments.
-	const auto LastWaypoint = Path.size() - 1;
+	// The path usually starts and ends on the ground. Left alone, the straight line between the two would go right along the floor, so add
+	// a point above each of them to gain some height first. Only use these if we can still get to the rest of the path from there.
+	FlightWaypoint RaisedStart;
+	FlightWaypoint RaisedEnd;
 
-	// The shortest distance found from each point to the end of the path
-	std::vector<double> RemainingDistances(Path.size());
+	bool bRaiseEnd = GetRaisedWaypoint(End, Filter, RaisedEnd);
 
-	// Which point to go to next from each point to get that distance
-	std::vector<size_t> NextWaypoints(LastWaypoint);
-	const auto GetPathDistance = [&](size_t FirstIndex, size_t SecondIndex)
+	if (bRaiseEnd)
 	{
-		return std::sqrt(AIFLIGHT_DistanceSquared(Path[FirstIndex].Position, Path[SecondIndex].Position));
-	};
+		const FlightWaypoint& BeforeEnd = Path[Path.size() - 2];
+		bRaiseEnd = CanFlyDirect(BeforeEnd.Position, BeforeEnd.Cell, RaisedEnd.Position, RaisedEnd.Cell, Filter);
+	}
 
-	// Work backwards from the end, so that by the time we get to each point we already know the best route from all of those after it
-	for (size_t From = LastWaypoint; From-- > 0;)
+	if (bRaiseEnd)
 	{
-		// We can always just go to the next point, as we know that's clear
-		NextWaypoints[From] = From + 1;
-		RemainingDistances[From] = GetPathDistance(From, From + 1) + RemainingDistances[From + 1];
+		Path.back() = RaisedEnd;
+	}
 
-		// See if skipping ahead is any shorter. The first point doesn't need to check the last one, as we've already tried that above.
-		for (size_t To = From == 0 ? LastWaypoint - 1 : LastWaypoint; To > From + 1; --To)
+	bool bRaiseStart = GetRaisedWaypoint(Start, Filter, RaisedStart);
+
+	if (bRaiseStart)
+	{
+		const FlightWaypoint& AfterStart = Path[1];
+		bRaiseStart = CanFlyDirect(RaisedStart.Position, RaisedStart.Cell, AfterStart.Position, AfterStart.Cell, Filter);
+	}
+
+	if (bRaiseStart)
+	{
+		Path.front() = RaisedStart;
+	}
+
+	std::vector<FlightWaypoint> NewPath;
+	NewPath.push_back(Path.front());
+
+	const size_t LastWaypoint = Path.size() - 1;
+
+	// Try the best case first, which is going straight from start to finish
+	if (LastWaypoint > 1 && CanFlyClearOfFloor(Path.front(), Path.back(), Filter))
+	{
+		NewPath.push_back(Path.back());
+	}
+	else
+	{
+		// Go through the path one point at a time, and each time find the furthest one ahead which we can fly straight to
+		for (size_t From = 0; From < LastWaypoint;)
 		{
-			const double Distance = GetPathDistance(From, To) + RemainingDistances[To];
+			// We can always just go to the next point, as we know that's clear
+			size_t NextWaypoint = From + 1;
+			int NumMisses = 0;
 
-			// Check the distance first, as checking if the line is clear is much slower
-			if (Distance > RemainingDistances[From] || (Distance == RemainingDistances[From] && To < NextWaypoints[From])) { continue; }
-			if (!CanFlyDirect(Path[From], Path[To])) { continue; }
+			// A point might only be hidden by a small obstacle, so keep looking for a little while after losing sight of the path
+			for (size_t To = From + 2; To <= LastWaypoint && NumMisses < kMaxShortcutMisses; To++)
+			{
+				if (!CanFlyClearOfFloor(Path[From], Path[To], Filter))
+				{
+					NumMisses++;
+					continue;
+				}
 
-			RemainingDistances[From] = Distance;
-			NextWaypoints[From] = To;
+				NextWaypoint = To;
+				NumMisses = 0;
+			}
 
-			// Nothing can beat going straight to the end
-			if (To == LastWaypoint) { break; }
+			NewPath.push_back(Path[NextWaypoint]);
+			From = NextWaypoint;
 		}
 	}
 
-	// Follow the route we found, moving the points we're keeping to the front of the list and then dropping the rest
-	size_t NumWaypoints = 1;
-	for (size_t i = NextWaypoints[0];; i = NextWaypoints[i])
+	// Some portals are low down with no way of going through them any higher, for example where a cell is only a few units tall. If there's
+	// open space above it, then we can go over the top instead.
+	for (size_t i = 1; i + 1 < NewPath.size(); i++)
 	{
-		Path[NumWaypoints++] = Path[i];
-		if (i == LastWaypoint) { break; }
+		FlightWaypoint Raised;
+
+		if (!GetRaisedWaypoint(NewPath[i], Filter, Raised)) { continue; }
+		if (!CanFlyDirect(NewPath[i - 1].Position, NewPath[i - 1].Cell, Raised.Position, Raised.Cell, Filter)) { continue; }
+		if (!CanFlyDirect(Raised.Position, Raised.Cell, NewPath[i + 1].Position, NewPath[i + 1].Cell, Filter)) { continue; }
+
+		NewPath[i] = Raised;
 	}
 
-	Path.resize(NumWaypoints);
+	// The points themselves are now as high as they can be, but the floor could still be higher somewhere between them. Go backwards, so that
+	// adding points doesn't affect the sections we haven't looked at yet.
+	for (size_t i = NewPath.size() - 1; i-- > 0;)
+	{
+		const FlightWaypoint& From = NewPath[i];
+		const FlightWaypoint& To = NewPath[i + 1];
+
+		const bool bStartsHigh = From.FloorClearance >= kFloorClearance;
+		const bool bEndsHigh = To.FloorClearance >= kFloorClearance;
+
+		// Most sections are fine, and this is quicker than measuring the floor all the way along
+		if (bStartsHigh && bEndsHigh && CanFlyClearOfFloor(From, To, Filter)) { continue; }
+
+		RaiseLowSection(NewPath, i, Filter);
+	}
+
+	// Now add the original start and end back on. We don't want to go straight up and down, so move the raised points along the path a little
+	// to climb and descend at an angle instead.
+	if (bRaiseStart)
+	{
+		FlightWaypoint RunUp;
+
+		if (GetRunUpWaypoint(Start, NewPath[0], NewPath[1], Filter, RunUp))
+		{
+			NewPath[0] = RunUp;
+		}
+
+		NewPath.insert(NewPath.begin(), Start);
+	}
+
+	if (bRaiseEnd)
+	{
+		const size_t NumWaypoints = NewPath.size();
+		FlightWaypoint RunUp;
+
+		if (GetRunUpWaypoint(End, NewPath[NumWaypoints - 1], NewPath[NumWaypoints - 2], Filter, RunUp))
+		{
+			NewPath[NumWaypoints - 1] = RunUp;
+		}
+
+		NewPath.push_back(End);
+	}
+
+	Path = std::move(NewPath);
+
+	// Going a long way round just to stay off the floor isn't worth it if we could have flown straight there. In that case take the direct
+	// line, and only lift it where there's room to.
+	double PathLength = 0;
+
+	for (size_t i = 1; i < Path.size(); i++)
+	{
+		PathLength += AIFLIGHT_GetDistance(Path[i - 1].Position.data(), Path[i].Position.data());
+	}
+
+	if (PathLength <= AIFLIGHT_GetDistance(Start.Position.data(), End.Position.data()) * kMaxClearanceDetour) { return; }
+	if (!CanFlyDirect(Start.Position, Start.Cell, End.Position, End.Cell, Filter)) { return; }
+
+	Path.clear();
+	Path.push_back(Start);
+	Path.push_back(End);
+	RaiseLowSection(Path, 0, Filter);
 }
 
 void FlightGraph::SetComponentFilter(const FlightPortalFilter& Filter) const
@@ -2130,6 +2844,14 @@ bool FlightGraph::ResolveEndpoint(FlightPoint& Point, int PreferredHull, unsigne
 	return SnappedCell >= 0;
 }
 
+bool FlightGraph::MoveToNearestOpenPoint(FlightPoint& Point, int PreferredHull, int FallbackHull) const
+{
+	const unsigned int Hulls = AIFLIGHT_GetHullMask(PreferredHull) | AIFLIGHT_GetHullMask(FallbackHull);
+	int SnappedCell;
+
+	return ResolveEndpoint(Point, PreferredHull, Hulls, SnappedCell);
+}
+
 // Finds the nearest point to End which is inside this cell. Returns false if it's too far away.
 // Gap is how far away it is from End, and GapLimit is the furthest it can be. Both are squared.
 bool AIFLIGHT_GetReachableGoalPoint(const FlightCell& Cell, const FlightPoint& End, double GapLimit, FlightPoint& Goal, double& Gap)
@@ -2177,35 +2899,204 @@ bool FlightGraph::IsPointReachable(FlightPoint Start, FlightPoint End, int Prefe
 	});
 }
 
+FlightPoint FlightGraph::GetWidenedPosition(const FlightPoint& Position, int Hull, const FlightPoint& Direction) const
+{
+	FlightPoint Right;
+	FlightPoint Up;
+	AIFLIGHT_GetSideDirections(Direction, Right, Up);
+
+	// Check diagonally as well, as we could be next to the edge of something with nothing directly to the side, above or below
+	const FlightPoint Axes[4] =
+	{
+		Right,
+		Up,
+		AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(Right, Up, 1)),
+		AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(Right, Up, -1))
+	};
+
+	FlightPoint Result = Position;
+
+	for (const auto& Axis : Axes)
+	{
+		const double SpaceAhead = Solids[Hull].GetOpenDistance(*ClipTree, Result, Axis, kWallClearance);
+		const double SpaceBehind = Solids[Hull].GetOpenDistance(*ClipTree, Result, AIFLIGHT_GetReversed(Axis), kWallClearance);
+
+		if (SpaceAhead >= kWallClearance && SpaceBehind >= kWallClearance) { continue; }
+
+		// Something is too close on one side, so see how much space there is to move the other way
+		const bool bMoveAhead = SpaceAhead > SpaceBehind;
+		const FlightPoint MoveDirection = (bMoveAhead)
+			? Axis
+			: AIFLIGHT_GetReversed(Axis);
+
+		const double SpaceToObstacle = std::min(SpaceAhead, SpaceBehind);
+		const double SpaceToMove = Solids[Hull].GetOpenDistance(*ClipTree, Result, MoveDirection, kWallClearance * 2);
+
+		// If there isn't enough space to be clear of both sides, then go down the middle
+		const double IdealSpace = std::min(kWallClearance, (SpaceToObstacle + SpaceToMove) * 0.5);
+
+		Result = AIFLIGHT_AddScaled(Result, MoveDirection, std::max(IdealSpace - SpaceToObstacle, 0.0));
+	}
+
+	const double DistanceLowered = Position[2] - Result[2];
+
+	if (DistanceLowered <= 0) { return Result; }
+
+	// We've moved down to get away from something above us. Staying off the floor matters more, so go back up if that has made us too low
+	const double FloorDistance = Solids[Hull].GetOpenDistance(*ClipTree, Result, kFloorClearance, false);
+	const double CeilingDistance = Solids[Hull].GetOpenDistance(*ClipTree, Result, kFloorClearance, true);
+	const double IdealClearance = AIFLIGHT_GetIdealFloorClearance(FloorDistance + CeilingDistance);
+
+	Result[2] += AIFLIGHT_Clamp(IdealClearance - FloorDistance, 0.0, DistanceLowered);
+
+	return Result;
+}
+
+bool FlightGraph::FindTightSpot(const FlightWaypoint& From, const FlightWaypoint& To, FlightPoint& OutPosition) const
+{
+	const FlightSolids& HullSolids = Solids[Cells[From.Cell].Hull];
+	const double Length = AIFLIGHT_GetDistance(From.Position.data(), To.Position.data());
+
+	if (Length <= kMinWallAdjustment * 2) { return false; }
+
+	const FlightPoint Movement = AIFLIGHT_AddScaled(To.Position, From.Position, -1);
+	const FlightPoint Direction = AIFLIGHT_GetNormalized(Movement);
+
+	FlightPoint Right;
+	FlightPoint Up;
+	AIFLIGHT_GetSideDirections(Direction, Right, Up);
+
+	const FlightPoint UpRight = AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(Right, Up, 1));
+	const FlightPoint DownRight = AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(Right, Up, -1));
+
+	const FlightPoint Sides[8] =
+	{
+		Right,
+		AIFLIGHT_GetReversed(Right),
+		Up,
+		AIFLIGHT_GetReversed(Up),
+		UpRight,
+		AIFLIGHT_GetReversed(UpRight),
+		DownRight,
+		AIFLIGHT_GetReversed(DownRight)
+	};
+
+	double FirstHit = 1;
+
+	// Fly alongside the path on every side of it. If one of those lines hits something, then that's too close to the path.
+	for (const auto& Side : Sides)
+	{
+		// There might not be much space at the ends, but those have already been moved as far as they can be. Stop just short of touching.
+		const double FromSpace = 0.95 * HullSolids.GetOpenDistance(*ClipTree, From.Position, Side, kTightSpotDistance);
+		const double ToSpace = 0.95 * HullSolids.GetOpenDistance(*ClipTree, To.Position, Side, kTightSpotDistance);
+
+		const FlightPoint SideFrom = AIFLIGHT_AddScaled(From.Position, Side, FromSpace);
+		const FlightPoint SideTo = AIFLIGHT_AddScaled(To.Position, Side, ToSpace);
+
+		FirstHit = std::min(FirstHit, HullSolids.GetOpenFraction(*ClipTree, SideFrom, SideTo));
+	}
+
+	if (FirstHit >= 1) { return false; }
+
+	// Go slightly past where we hit it, so that we're next to it rather than just before it
+	const double HitFraction = std::min(FirstHit + kMinWallAdjustment / Length, 1.0);
+	OutPosition = AIFLIGHT_AddScaled(From.Position, Movement, HitFraction);
+	return true;
+}
+
+void FlightGraph::WidenSection(std::vector<FlightWaypoint>& Path, size_t SectionStart, const FlightPortalFilter& Filter, int Depth) const
+{
+	const FlightWaypoint From = Path[SectionStart];
+	const FlightWaypoint To = Path[SectionStart + 1];
+	const int Hull = Cells[From.Cell].Hull;
+
+	FlightPoint TightSpot;
+
+	if (!FindTightSpot(From, To, TightSpot)) { return; }
+
+	const FlightPoint Direction = AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(To.Position, From.Position, -1));
+	const FlightPoint Widened = GetWidenedPosition(TightSpot, Hull, Direction);
+
+	const double MoveDistance = AIFLIGHT_GetDistance(TightSpot.data(), Widened.data());
+
+	// There's no space to move, or not enough to be worth it
+	if (MoveDistance < kMinWallAdjustment) { return; }
+
+	// If we go further sideways than forwards then we'd just be zig-zagging. The ends have already been moved as far away from things as they
+	// can be, so there's not much to gain this close to them anyway
+	if (MoveDistance > AIFLIGHT_GetDistance(TightSpot.data(), From.Position.data())) { return; }
+	if (MoveDistance > AIFLIGHT_GetDistance(TightSpot.data(), To.Position.data())) { return; }
+
+	const int WidenedCell = FindCell(Widened, Hull);
+
+	if (WidenedCell < 0) { return; }
+	if (!CanFlyDirect(From.Position, From.Cell, Widened, WidenedCell, Filter)) { return; }
+	if (!CanFlyDirect(Widened, WidenedCell, To.Position, To.Cell, Filter)) { return; }
+
+	Path.insert(Path.begin() + SectionStart + 1, MakeWaypoint(Widened, WidenedCell));
+
+	if (Depth >= kMaxWidenDepth) { return; }
+
+	// As with RaiseLowSection, check both halves and do the second one first
+	WidenSection(Path, SectionStart + 1, Filter, Depth + 1);
+	WidenSection(Path, SectionStart, Filter, Depth + 1);
+}
+
+// The shortest path around a corner touches it, so a bot which is even slightly off course would catch on it. This moves the points of the path
+// into more open space first, and then adds extra ones wherever the lines between them still pass too close to something.
+void FlightGraph::WidenPath(std::vector<FlightWaypoint>& Path, const FlightPortalFilter& Filter) const
+{
+	if (Path.size() < 2) { return; }
+
+	const int Hull = Cells[Path.front().Cell].Hull;
+
+	// Leave the start and end where they are, as we need to go to those exact places
+	for (size_t i = 1; i + 1 < Path.size(); i++)
+	{
+		const FlightWaypoint& Previous = Path[i - 1];
+		const FlightWaypoint& Next = Path[i + 1];
+		const FlightPoint OldPosition = Path[i].Position;
+
+		if (AIFLIGHT_GetDistance(Next.Position.data(), Previous.Position.data()) <= kMinWallAdjustment) { continue; }
+
+		// The overall direction we're going in as we pass this point
+		const FlightPoint Direction = AIFLIGHT_GetNormalized(AIFLIGHT_AddScaled(Next.Position, Previous.Position, -1));
+		FlightPoint Movement = AIFLIGHT_AddScaled(GetWidenedPosition(OldPosition, Hull, Direction), OldPosition, -1);
+
+		for (int Attempt = 0; Attempt < kMaxWidenAttempts; Attempt++)
+		{
+			const FlightPoint Widened = AIFLIGHT_AddScaled(OldPosition, Movement, 1);
+
+			if (AIFLIGHT_GetDistance(OldPosition.data(), Widened.data()) < kMinWallAdjustment) { break; }
+
+			const int WidenedCell = FindCell(Widened, Hull);
+
+			if (WidenedCell >= 0
+				&& CanFlyDirect(Previous.Position, Previous.Cell, Widened, WidenedCell, Filter)
+				&& CanFlyDirect(Widened, WidenedCell, Next.Position, Next.Cell, Filter))
+			{
+				Path[i] = MakeWaypoint(Widened, WidenedCell);
+				break;
+			}
+
+			// We'd lose sight of the points either side of this one, so try not moving as far
+			Movement = AIFLIGHT_AddScaled({}, Movement, 0.5);
+		}
+	}
+
+	// Go backwards, so that adding points doesn't affect the sections we haven't looked at yet
+	for (size_t i = Path.size() - 1; i-- > 0;)
+	{
+		WidenSection(Path, i, Filter);
+	}
+}
+
 bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull, int FallbackHull, double MaxShortfall, const FlightPortalFilter& Filter, std::vector<FlightPathNode>& OutPoints) const
 {
 	SetComponentFilter(Filter);
 
-	// Costs are compared by the first value, and the second is only used if those are equal. This means we'll always prefer to crouch
-	// as little as possible, even if that makes the path longer.
-	using FlightCost = std::pair<double, double>; // Fallback distance, then total distance.
-	using FlightQueueEntry = std::pair<FlightCost, int>;
-	constexpr double Infinity = std::numeric_limits<double>::infinity();
 	const unsigned int Hulls = AIFLIGHT_GetHullMask(PreferredHull) | AIFLIGHT_GetHullMask(FallbackHull);
-	const auto IsHullAllowed = [&](int Hull)
-	{
-		return (AIFLIGHT_GetHullMask(Hull) & Hulls) != 0;
-	};
 
-	// Adds the distance travelled through a cell to the cost of a path
-	const auto ExtendCost = [&](FlightCost NewCost, double Distance, int Cell)
-	{
-		if (Cells[Cell].Hull != PreferredHull)
-		{
-			NewCost.first += Distance;
-		}
-
-		NewCost.second += Distance;
-		return NewCost;
-	};
-
-	// Each directed portal is a state. Also seed every allowed cell that contains the start.
-	const int FirstStartState = 2 * int(Portals.size());
 	int SnappedStart;
 	int SnappedEnd;
 	if (!ResolveEndpoint(Start, PreferredHull, Hulls, SnappedStart)
@@ -2274,123 +3165,130 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 
 	StartCells.erase(FirstUnusedStart, StartCells.end());
 
-	// Goals have to be in order so they can be looked up quickly during the search
-	std::sort(StartCells.begin(), StartCells.end());
-	std::sort(Goals.begin(), Goals.end(), [](const GoalCell& GoalA, const GoalCell& GoalB)
-	{
-		return GoalA.Index < GoalB.Index;
-	});
-
 	const double GoalRadius = std::sqrt(BestGap);
 
-	// Returns where the bot would be in this state. This is the middle of the portal, unless it hasn't gone through one yet.
-	const auto GetStatePosition = [&](int State)
+	// Everything below runs thousands of times, so use plain pointers (see "Performance" at the top)
+	const FlightCell* CellData = Cells.data();
+	const FlightPortal* PortalData = Portals.data();
+	const double* EndPosition = End.data();
+
+	SearchQueue.Reset(Cells.size());
+
+	// Make a note of which cells are goals, so we can tell as soon as we reach one
+	for (int GoalIndex = 0; GoalIndex < int(Goals.size()); GoalIndex++)
 	{
-		return State >= FirstStartState ? Start : Portals[State / 2].Center;
-	};
+		SearchQueue.GetNode(Goals[GoalIndex].Index).GoalIndex = GoalIndex;
+	}
 
-	// Returns the cell that the bot would be in, which is the one on the far side of the portal
-	const auto GetStateCell = [&](int State)
+	// The search can begin from any cell which contains the start
+	for (const int StartCell : StartCells)
 	{
-		return State >= FirstStartState ? StartCells[State - FirstStartState] : Portals[State / 2].Cells[1 - State % 2];
-	};
-
-	// Estimates the total cost of a path going through this point, by adding the straight line distance to the end
-	const auto GetPriority = [&](FlightCost NewCost, FlightPoint Point)
-	{
-		NewCost.second += std::sqrt(AIFLIGHT_DistanceSquared(Point, End));
-		return NewCost;
-	};
-
-	// The lowest cost found so far to get to each state
-	std::vector<FlightCost> StateCosts(FirstStartState + StartCells.size(), {Infinity, Infinity});
-
-	// Which state we came from to get that cost, so we can trace the path back afterwards
-	std::vector<int> PreviousStates(StateCosts.size(), -1);
-
-	// States which still need to be looked at, with the lowest estimated cost first
-	std::priority_queue<FlightQueueEntry, std::vector<FlightQueueEntry>, std::greater<FlightQueueEntry>> OpenList;
-	for (int State = FirstStartState; State < int(StateCosts.size()); State++)
-	{
-		StateCosts[State] = {0, 0};
-		OpenList.emplace(GetPriority(StateCosts[State], Start), State);
+		FlightSearchNode& StartNode = SearchQueue.GetNode(StartCell);
+		std::copy(Start.begin(), Start.end(), StartNode.Position);
+		StartNode.FallbackCost = 0;
+		StartNode.TotalCost = 0;
+		StartNode.EstimatedCost = AIFLIGHT_GetDistance(StartNode.Position, EndPosition);
+		SearchQueue.AddOrUpdate(StartCell);
 	}
 
 	// The best way of getting to a goal so far
-	int BestState = -1;
+	int BestCell = -1;
 	FlightPoint BestPoint{};
-	FlightCost BestCost{Infinity, Infinity};
+	double BestFallbackCost = std::numeric_limits<double>::infinity();
+	double BestTotalCost = std::numeric_limits<double>::infinity();
 
-	// Keep looking at the most promising state, until there are none left or none which could beat what we have
-	while (!OpenList.empty())
+	// Keep looking at the most promising cell, until there are none left or none which could beat what we have
+	while (SearchQueue.NumQueued > 0)
 	{
-		const auto Estimate = OpenList.top().first;
-		const int State = OpenList.top().second;
-		OpenList.pop();
-		if (BestState >= 0)
+		const int Cell = SearchQueue.RemoveBest();
+		const FlightSearchNode& Node = SearchQueue.GetNode(Cell);
+
+		if (BestCell >= 0)
 		{
 			// Every candidate lies within GoalRadius of End. Subtract that radius from
 			// the current heuristic to bound the remaining distance to even a partial goal.
-			const FlightCost LowerBound{Estimate.first, Estimate.second - GoalRadius - kGeometryEpsilon};
-			if (BestGap == 0 ? Estimate >= BestCost : LowerBound > BestCost) { break; }
+			const double LowestCost = Node.EstimatedCost - GoalRadius;
+
+			if (Node.FallbackCost > BestFallbackCost) { break; }
+			if (Node.FallbackCost == BestFallbackCost && LowestCost >= BestTotalCost) { break; }
 		}
 
-		const FlightPoint Position = GetStatePosition(State);
-
-		// We've found a better way of getting here since this was added to the list, so ignore the old one
-		if (Estimate > GetPriority(StateCosts[State], Position)) { continue; }
-
-		const int Cell = GetStateCell(State);
+		const FlightCell& ThisCell = CellData[Cell];
+		const bool bUsingFallback = ThisCell.Hull != PreferredHull;
 
 		// Check if we've reached one of the goal cells
-		const auto Goal = std::lower_bound(Goals.begin(), Goals.end(), Cell, [](const GoalCell& GoalCellData, int CellIndex)
-		{
-			return GoalCellData.Index < CellIndex;
-		});
-
-		if (Goal != Goals.end() && Goal->Index == Cell)
+		if (Node.GoalIndex >= 0)
 		{
 			// Include the distance from here to the goal, as there could be a shorter path which enters somewhere else
-			const auto GoalCost = ExtendCost(StateCosts[State], std::sqrt(AIFLIGHT_DistanceSquared(Position, Goal->Position)), Cell);
-			if (GoalCost < BestCost)
+			const FlightPoint& GoalPosition = Goals[Node.GoalIndex].Position;
+			const double Distance = AIFLIGHT_GetDistance(Node.Position, GoalPosition.data());
+			const double FallbackCost = Node.FallbackCost + (bUsingFallback ? Distance : 0.0);
+			const double TotalCost = Node.TotalCost + Distance;
+
+			if (FallbackCost < BestFallbackCost || (FallbackCost == BestFallbackCost && TotalCost < BestTotalCost))
 			{
-				BestCost = GoalCost;
-				BestPoint = Goal->Position;
-				BestState = State;
+				BestFallbackCost = FallbackCost;
+				BestTotalCost = TotalCost;
+				BestPoint = GoalPosition;
+				BestCell = Cell;
 			}
 		}
 
-		// Look at everywhere we can get to from this cell
-		for (const auto NextState : Cells[Cell].Exits)
-		{
-			if (!IsHullAllowed(Cells[GetStateCell(NextState)].Hull) || !Filter.Allows(Portals[NextState / 2])) { continue; }
+		const double EntryPenalty = (Node.EntryPortal >= 0) ? PortalData[Node.EntryPortal].FloorPenalty : 0.0;
+		const int* ExitData = ThisCell.Exits.data();
+		const int NumExits = int(ThisCell.Exits.size());
 
-			const FlightPoint Waypoint = GetStatePosition(NextState);
-			const auto NewCost = ExtendCost(StateCosts[State], std::sqrt(AIFLIGHT_DistanceSquared(Position, Waypoint)), Cell);
+		// Look at everywhere we can get to from this cell
+		for (int ExitNum = 0; ExitNum < NumExits; ExitNum++)
+		{
+			const int ExitIndex = ExitData[ExitNum];
+			const int PortalIndex = ExitIndex / 2;
+			const FlightPortal& Portal = PortalData[PortalIndex];
+
+			if (!Filter.Allows(Portal)) { continue; }
+
+			const int NextCell = Portal.Cells.data()[1 - ExitIndex % 2];
+
+			if ((AIFLIGHT_GetHullMask(CellData[NextCell].Hull) & Hulls) == 0) { continue; }
+
+			// Make it seem further if we'd be flying close to the floor, so that we'll take a higher route if there is one
+			const double* NextPosition = Portal.PathPoint.data();
+			const double FloorPenalty = kLowFlightPenalty * 0.5 * (EntryPenalty + Portal.FloorPenalty);
+			const double Distance = AIFLIGHT_GetDistance(Node.Position, NextPosition) * (1.0 + FloorPenalty);
+			const double FallbackCost = Node.FallbackCost + (bUsingFallback ? Distance : 0.0);
+			const double TotalCost = Node.TotalCost + Distance;
+
+			FlightSearchNode& NextNode = SearchQueue.GetNode(NextCell);
 
 			// We already have a way of getting there which is at least as good
-			if (NewCost >= StateCosts[NextState]) { continue; }
+			if (FallbackCost > NextNode.FallbackCost || (FallbackCost == NextNode.FallbackCost && TotalCost >= NextNode.TotalCost)) { continue; }
 
-			StateCosts[NextState] = NewCost;
-			PreviousStates[NextState] = State;
-			OpenList.emplace(GetPriority(NewCost, Waypoint), NextState);
+			NextNode.FallbackCost = FallbackCost;
+			NextNode.TotalCost = TotalCost;
+			NextNode.EstimatedCost = TotalCost + AIFLIGHT_GetDistance(NextPosition, EndPosition);
+			NextNode.Position[0] = NextPosition[0];
+			NextNode.Position[1] = NextPosition[1];
+			NextNode.Position[2] = NextPosition[2];
+			NextNode.EntryPortal = PortalIndex;
+			NextNode.PreviousCell = Cell;
+			SearchQueue.AddOrUpdate(NextCell);
 		}
 	}
 
-	if (BestState < 0) { return false; }
+	if (BestCell < 0) { return false; }
 
 	// Follow the path back from the goal to the start, then flip it to be the right way round
-	std::vector<int> PathStates;
-	for (int State = BestState; State >= 0; State = PreviousStates[State])
+	std::vector<int> PathCells;
+	for (int Cell = BestCell; Cell >= 0; Cell = SearchQueue.GetNode(Cell).PreviousCell)
 	{
-		PathStates.push_back(State);
+		PathCells.push_back(Cell);
 	}
 
-	std::reverse(PathStates.begin(), PathStates.end());
+	std::reverse(PathCells.begin(), PathCells.end());
 
 	// Turn it into a list of points. The path is split into runs which each use a single hull, and each run is straightened out separately
 	// as the bot has to go through the exact points where it changes between standing and crouching.
-	std::vector<FlightWaypoint> CurrentRun{{Start, GetStateCell(PathStates.front())}};
+	std::vector<FlightWaypoint> CurrentRun{MakeWaypoint(Start, PathCells.front())};
 
 	Vector CurrentFromPosition = AIFLIGHT_ToVector(Start);
 
@@ -2398,6 +3296,8 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	const auto AppendRun = [&]
 	{
 		ShortcutPath(CurrentRun, Filter);
+		WidenPath(CurrentRun, Filter);
+
 		const int Hull = Cells[CurrentRun.front().Cell].Hull;
 		for (const auto& Waypoint : CurrentRun)
 		{
@@ -2419,25 +3319,25 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 		}
 	};
 
-	for (size_t i = 1; i < PathStates.size(); i++)
+	for (size_t i = 1; i < PathCells.size(); i++)
 	{
-		const int CellBefore = GetStateCell(PathStates[i - 1]);
-		const int CellAfter = GetStateCell(PathStates[i]);
-		const auto Crossing = GetStatePosition(PathStates[i]);
+		const int CellBefore = PathCells[i - 1];
+		const int CellAfter = PathCells[i];
+		const FlightPortal& Portal = Portals[SearchQueue.GetNode(CellAfter).EntryPortal];
 
 		// We change hulls here, so finish the current run and start a new one from the same place
 		if (Cells[CellBefore].Hull != Cells[CellAfter].Hull)
 		{
-			CurrentRun.push_back({Crossing, CellBefore});
+			CurrentRun.push_back(MakeWaypoint(Portal.PathPoint, CellBefore, Portal.FloorClearance));
 			AppendRun();
 			CurrentRun.clear();
 		}
 
-		CurrentRun.push_back({Crossing, CellAfter});
+		CurrentRun.push_back(MakeWaypoint(Portal.PathPoint, CellAfter, Portal.FloorClearance));
 	}
 
 	// Finish with the goal itself
-	CurrentRun.push_back({BestPoint, GetStateCell(BestState)});
+	CurrentRun.push_back(MakeWaypoint(BestPoint, BestCell));
 	AppendRun();
 	return true;
 }
@@ -2871,10 +3771,23 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 		}
 
 		if (!FlightTree(NewNav->Tree, Models, NewNav->Graph, HullIndex).Build()) { return AIFLIGHT_ReportLoadError(MapName, "Invalid or overly complex flight navigation graph."); }
+
+		// Hold on to everything which is permanently solid, so that we can check how far things are from the floor
+		FlightSolids& HullSolids = NewNav->Graph.Solids[HullIndex];
+		std::copy_if(Models.begin(), Models.end(), std::back_inserter(HullSolids.Models), [](const FlightModel& Model)
+		{
+			return !Model.bSealing;
+		});
+
+		HullSolids.BrushIndex.Build(HullSolids.Models, 1, [](const FlightModel&)
+		{
+			return 1U;
+		});
 	}
 
 	// Finally, make it possible to look up cells and portals by location. Portals between two hulls are listed under both.
 	auto& Graph = NewNav->Graph;
+	Graph.ClipTree = &NewNav->Tree;
 	Graph.CellIndex.Build(Graph.Cells, 0, [](const FlightCell& Cell)
 	{
 		return AIFLIGHT_GetHullMask(Cell.Hull);
@@ -2884,6 +3797,8 @@ bool AIFLIGHT_LoadNavMesh(const char* MapName, AIFlightDynamicBrushFilter ExtraD
 	{
 		return AIFLIGHT_GetHullMask(Graph.Cells[Portal.Cells[0]].Hull) | AIFLIGHT_GetHullMask(Graph.Cells[Portal.Cells[1]].Hull);
 	});
+
+	Graph.PlacePathPoints();
 
 	ActiveFlightNav = std::move(NewNav);
 	return true;
@@ -2903,6 +3818,23 @@ bool AIFLIGHT_FindPath(const Vector& FromLocation, const Vector& ToLocation, con
 
 	const FlightPortalFilter Filter{Profile.Filters.getIncludeFlags(), Profile.Filters.getExcludeFlags()};
 	return ActiveFlightNav->Graph.FindPath(Start, End, PreferredHull, FallbackHull, MaxShortfall, Filter, OutPoints);
+}
+
+bool AIFLIGHT_FindNearestOpenPoint(const Vector& Location, const NavAgentProfile& Profile, float MaxDistance, Vector& OutLocation)
+{
+	FlightPoint Point = AIFLIGHT_ToFlightPoint(Location);
+	const int PreferredHull = Profile.AgentStandHullIndex;
+	const int FallbackHull = Profile.AgentCrouchHullIndex;
+
+	if (!AIFLIGHT_IsQueryValid(Point, Point, PreferredHull, FallbackHull, MaxDistance)) { return false; }
+	if (!ActiveFlightNav->Graph.MoveToNearestOpenPoint(Point, PreferredHull, FallbackHull)) { return false; }
+
+	const Vector NearestPoint = AIFLIGHT_ToVector(Point);
+
+	if (vDist3DSq(Location, NearestPoint) > sqrf(MaxDistance)) { return false; }
+
+	OutLocation = NearestPoint;
+	return true;
 }
 
 bool AIFLIGHT_IsPointReachable(const Vector& FromLocation, const Vector& ToLocation, const NavAgentProfile& Profile, float MaxShortfall)

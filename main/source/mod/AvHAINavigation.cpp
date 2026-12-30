@@ -41,7 +41,28 @@
 
 std::vector<NavAgentProfile> BaseAgentProfiles;
 
-bool AINAV_IsPointReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance, Vector* ClosestPoint)
+// If the ground path ends further away than this from where we want to go, then see if we can fly closer instead
+static constexpr float kMaxGroundPathShortfall = 72.0f;
+
+// How far from the destination a flight path is allowed to end
+static constexpr float kMaxFlightPathShortfall = 16.0f;
+
+static bool AINAV_AppendFlightPath(const NavAgentProfile& NavProfile, const Vector& FromLocation, const Vector& ToLocation, AvHAIPathList& OutPath);
+
+// Checks if we can fly between two points, and finds the nearest place to ToLocation where we'd actually fit
+static bool AINAV_IsPointReachableByFlying(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance, Vector& OutLocation)
+{
+	if (!NavProfile || !NavProfile->bFlyingProfile) { return false; }
+
+	// The locations are usually on the floor, but the flight graph uses the middle of the hull
+	const float MaxDistance = MaxAcceptableDistance + UTIL_GetHullOffsetFromFloor(NavProfile->AgentCrouchHullIndex).z;
+
+	if (!AIFLIGHT_FindNearestOpenPoint(ToLocation, *NavProfile, MaxDistance, OutLocation)) { return false; }
+
+	return AIFLIGHT_IsPointReachable(FromLocation, OutLocation, *NavProfile, kMaxFlightPathShortfall);
+}
+
+static bool AINAV_IsPointReachableOnFoot(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance, Vector* ClosestPoint)
 {
 	if (ClosestPoint)
 	{
@@ -171,6 +192,23 @@ bool AINAV_IsPointReachable(const NavAgentProfile* NavProfile, const Vector& Fro
 	if (ClosestPoint)
 	{
 		*ClosestPoint = UTIL_VecDetourToGoldSrc(dtEndNearest);
+	}
+
+	return true;
+}
+
+bool AINAV_IsPointReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance, Vector* ClosestPoint)
+{
+	if (AINAV_IsPointReachableOnFoot(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, ClosestPoint)) { return true; }
+
+	// Some places are missing from the nav mesh or cut off from the rest of it (e.g. very narrow vents), but we might still be able to fly there
+	Vector FlightDestination = ZERO_VECTOR;
+
+	if (!AINAV_IsPointReachableByFlying(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, FlightDestination)) { return false; }
+
+	if (ClosestPoint)
+	{
+		*ClosestPoint = FlightDestination;
 	}
 
 	return true;
@@ -385,7 +423,7 @@ int32 AINAV_FindCoarsePathClosestToPoint(const NavAgentProfile* NavProfile, cons
 	return nPathCount;
 }
 
-bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
+static bool AINAV_FindGroundPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
 {
 	ResultPath->Clear();
 
@@ -663,6 +701,33 @@ bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vecto
 		NextNode->FromLocation = CurrentNode->ToLocation;
 	}
 
+	ResultPath->DesiredDestination = ToLocation;
+	ResultPath->UsedNavMesh = NavProfile->MeshIndex;
+	ResultPath->GeneratedWithProfile = *NavProfile;
+
+	return true;
+}
+
+bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
+{
+	const bool bFoundGroundPath = AINAV_FindGroundPathClosestToPoint(NavProfile, FromLocation, ToLocation, ResultPath, MaxAcceptableDistance);
+
+	if (!NavProfile || !NavProfile->bFlyingProfile) { return bFoundGroundPath; }
+
+	// This will be turned into a flight path later on if possible (see GenerateFlightPath)
+	if (bFoundGroundPath && vDist3DSq(ResultPath->GetFinalDestination(), ToLocation) < sqrf(kMaxGroundPathShortfall)) { return true; }
+
+	// The nav mesh can't get us there, so see if we can fly the whole way instead
+	Vector FlightDestination = ZERO_VECTOR;
+
+	if (!AINAV_IsPointReachableByFlying(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, FlightDestination)) { return bFoundGroundPath; }
+
+	AvHAIPathList FlightNodes;
+
+	if (!AINAV_AppendFlightPath(*NavProfile, FromLocation, FlightDestination, FlightNodes) || FlightNodes.empty()) { return bFoundGroundPath; }
+
+	ResultPath->Clear();
+	ResultPath->PathNodes = std::move(FlightNodes);
 	ResultPath->DesiredDestination = ToLocation;
 	ResultPath->UsedNavMesh = NavProfile->MeshIndex;
 	ResultPath->GeneratedWithProfile = *NavProfile;
@@ -2301,7 +2366,7 @@ static bool AINAV_AppendFlightPath(const NavAgentProfile& NavProfile, const Vect
 {
 	std::vector<FlightPathNode> FlightNodes;
 
-	if (!AIFLIGHT_FindPath(FromLocation, ToLocation, NavProfile, 16.0f, FlightNodes)) { return false; }
+	if (!AIFLIGHT_FindPath(FromLocation, ToLocation, NavProfile, kMaxFlightPathShortfall, FlightNodes)) { return false; }
 
 	for (const FlightPathNode& FlightNode : FlightNodes)
 	{
