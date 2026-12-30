@@ -75,6 +75,7 @@ struct DynamicMapObject
 	const char* ObjectName = nullptr;
 	EAIDynamicMapObjectType Type = EAIDynamicMapObjectType::MAPOBJECT_STATIC;
 	std::vector<NavTempObstacleHandle> TempObstacles; // Dynamic obstacle ref. Used to add/remove the obstacle as the door is opened/closed
+	EAINavMovementFlag FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE; // The most restrictive flag needed by the off-mesh connections this object is blocking
 	std::vector<FlightBlockerHandle> FlightObstacles; // Flight obstacle ref. Used to add/remove obstacles from the flight graph if it is static or not
 	std::vector<struct DynamicMapObjectHandle> Triggers; // Reference to the trigger edicts (e.g. func_trigger, func_button etc.)
 	std::vector<DynamicMapObjectStop> StopPoints; // Where the object stops when triggered. Doors will always have two stop points (open and shut positions), trains could have many
@@ -144,6 +145,7 @@ struct DynamicMapObject
 
 	void UndoOffMeshConnectionChanges();
 	void ClearTemporaryObstacles();
+	void ClearFlightObstacles();
 };
 
 struct DynamicMapObjectHandle
@@ -196,6 +198,13 @@ void AIMAP_OnWeldableObjectBecomeIdle(DynamicMapObject* Object);
 void AIMAP_OnStaticObjectBecomeIdle(DynamicMapObject* Object);
 void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object);
 
+// Works out how each off-mesh connection blocked by this object needs to be treated, based on how we can activate the object from that side
+void AIMAP_RefreshObjectConnections(DynamicMapObject* Object);
+// What does the flight graph need to know about this object where it is now? Returns NAV_FLAG_NONE if we can get past it, or activate it to get it out of the way
+EAINavMovementFlag AIMAP_GetFlightBlockingFlag(const DynamicMapObject* Object);
+// Blocks or unblocks the flight graph around the object to match its current state
+void AIMAP_RefreshFlightObstacles(DynamicMapObject* Object);
+
 void AIMAP_UpdateDynamicMapObjects();
 void AIMAP_UpdateDynamicDoorObject(DynamicMapObject* DoorObject);
 void AIMAP_UpdateDynamicTouchTriggerObject(DynamicMapObject* TriggerObject);
@@ -246,6 +255,8 @@ DynamicMapObjectHandle AIMAP_GetTriggerReachableFromPlatform(const DynamicMapObj
 
 // Does the object get in the way of a straight-line move? ObjectLocation is the centre of the object, which can be its current position or one of its stop points
 bool AIMAP_DoesObjectBlockMove(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& MoveStart, const Vector& MoveEnd);
+// Does the object get in the way of flying or swimming in a straight line? Uses the bot's full size, as unlike ground moves there is nothing else keeping it clear of the object
+bool AIMAP_DoesObjectBlockFlight(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FlightStart, const Vector& FlightEnd, int HullIndex);
 // Does the object stop us dropping down anywhere between the start and end of a fall? Takes map geometry into account, so knows if we can't go around the object
 bool AIMAP_DoesObjectBlockFall(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FallStart, const Vector& FallEnd);
 // Is the object in the way of a wall climb? Finds the gap in the map next to the ledge we're climbing to, and checks if the object is in it.

@@ -102,7 +102,13 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 	if (!Path->bTriedGeneratingFlightPath)
 	{
-		Path->GenerateFlightPath();
+		Path->GenerateFlightPath(OwningAIPlayer->GetLocation());
+	}
+
+	// Something has opened or been sealed off since we worked out our flight path (e.g. a vent was welded shut), so we might need to go another way
+	if (Path->bGeneratedFlightPath && Path->FlightObstacleRevision != AIFLIGHT_GetObstacleRevision())
+	{
+		if (!RegeneratePath(Path)) { return EAINavMoveResult::NAV_MOVE_NOPATH; }
 	}
 
 	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
@@ -150,7 +156,10 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 		return EAINavMoveResult::NAV_MOVE_AVOID_PLAYER;
 	}
 
-	if (!CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
+	bool bIsFlightMove = CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM);
+
+	// If we're flying or swimming then we don't care about any lifts underneath us, and can take off if we're standing on one
+	if (!bIsFlightMove && !CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
 	{
 		const DynamicMapObjectHandle CurrentPlatformHandle = AIMAP_TraceForDynamicObject(Edict->v.origin + Vector(0.0f, 0.0f, 5.0f), Edict->v.origin - Vector(0.0f, 0.0f, 1000.0f));
 
@@ -189,20 +198,15 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 	if (AINAV_IsOffPathNode(NavProfile, Edict, CurrentPathNode))
 	{
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
-
-		const bool bSucceededRegen = AINAV_FindPathClosestToPoint(NavProfile, FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius());
-
-		if (!bSucceededRegen)
-		{
-			return EAINavMoveResult::NAV_MOVE_NOPATH;
-		}
+		if (!RegeneratePath(Path)) { return EAINavMoveResult::NAV_MOVE_NOPATH; }
 
 		// The old path nodes no longer exist, so make sure we're using the new ones
 		CurrentPathNode = Path->GetCurrentPathNode();
 		NextPathNode = Path->GetNextPathNode();
 
 		if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return EAINavMoveResult::NAV_MOVE_NOPATH; }
+
+		bIsFlightMove = CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM);
 	}
 
 	const bool bIsWallClimbing = CurrentPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_WALLCLIMB) && !OwningAIPlayer->IsOnGround();
@@ -286,6 +290,16 @@ EAINavMoveResult AvHAIMoveComponent::FollowPath(AvHAIPath* Path)
 
 			if (BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_PREPARING
 				|| BlockingObject->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING)
+			{
+				OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
+
+				return EAINavMoveResult::NAV_MOVE_SUCCESS;
+			}
+
+			// Hover in front of it until it gets out of the way, rather than fly into it and think we're stuck. If nothing happens, CheckBlockedByObjectAndReact will step in
+			if (bIsFlightMove && BlockingObject->GetNumTriggers() > 0
+				&& BlockingObject->Type != EAIDynamicMapObjectType::TRIGGER_WELD
+				&& vDist3DSq(OwningAIPlayer->GetLocation(), UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetLocation(), BlockingObject->Edict)) < sqrf(64.0f))
 			{
 				OwningAIPlayer->GuardArea(OwningAIPlayer->GetLocation(), 0.0f);
 
@@ -420,7 +434,15 @@ bool AvHAIMoveComponent::CheckAndAddRequiredMovementTasks(const AvHAIPath* Path,
 			if (!AIMAP_WillNextStopClearPathPoint(BlockingObject, FutureNode)) { continue; }
 
 			// If we can't reach a trigger from our side then just carry on and wait by the object. If it never moves, CheckBlockedByObjectAndReact will step in
-			return AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task);
+			if (AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, FutureNode, BlockingObject->Edict, Task)) { return true; }
+
+			if (!FutureNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM)) { return false; }
+
+			// This move starts in mid-air, so we might not have been able to work out which triggers can be reached from there. Try again from where we are now
+			AvHAIPathNode GroundedNode = *FutureNode;
+			GroundedNode.FromLocation = UTIL_GetFloorUnderEntity(Edict);
+
+			return AINAV_CheckMapObjectForMovementTasks(ActiveNavProfile, &GroundedNode, BlockingObject->Edict, Task);
 		}
 	}
 
@@ -447,11 +469,20 @@ EAINavMoveResult AvHAIMoveComponent::ProgressAbortedClimb(AvHAIPath* Path)
 		return EAINavMoveResult::NAV_MOVE_PATH_COMPLETE;
 	}
 
+	return (RegeneratePath(Path)) ? EAINavMoveResult::NAV_MOVE_SUCCESS : EAINavMoveResult::NAV_MOVE_NOPATH;
+}
+
+bool AvHAIMoveComponent::RegeneratePath(AvHAIPath* Path)
+{
+	if (!Path || !Path->IsValidPath()) { return false; }
+
 	const Vector FromLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
 
-	const bool bSucceededRegen = AINAV_FindPathClosestToPoint(OwningAIPlayer->GetNavProfile(), FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius());
+	if (!AINAV_FindPathClosestToPoint(OwningAIPlayer->GetNavProfile(), FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius())) { return false; }
 
-	return (bSucceededRegen) ? EAINavMoveResult::NAV_MOVE_SUCCESS : EAINavMoveResult::NAV_MOVE_NOPATH;
+	Path->GenerateFlightPath(OwningAIPlayer->GetLocation());
+
+	return true;
 }
 
 void AvHAIMoveComponent::CheckBlockedByObjectAndReact(const AvHAIPath* Path, const std::vector<DynamicMapObjectHandle>& BlockingObjectHandles)
@@ -1325,7 +1356,8 @@ void AvHAIMoveComponent::CheckFlightStuckAndReact(AvHAIPath* Path)
 
 	if (CurrentPathNode->TimeSinceProgressMade > 2.0f)
 	{
-		const float TeleportProgress = fminf(Progress + 0.1f, 1.0f);
+		// Progress is how far we have left to go (squared), so convert it to how far along we are
+		const float TeleportProgress = fminf((1.0f - sqrtf(clampf(Progress, 0.0f, 1.0f))) + 0.1f, 1.0f);
 
 		const Vector vForward = CurrentPathNode->ToLocation - CurrentPathNode->FromLocation;
 		OwningAIPlayer->Edict->v.origin = CurrentPathNode->FromLocation + (vForward * TeleportProgress);
@@ -3603,6 +3635,7 @@ bool AvHAIMoveComponent::CanAbortCurrentMove()
 	case EAINavMovementFlag::NAV_FLAG_WALK:
 	case EAINavMovementFlag::NAV_FLAG_WELD:
 	case EAINavMovementFlag::NAV_FLAG_FLY:
+	case EAINavMovementFlag::NAV_FLAG_SWIM:
 		return true;
 	case EAINavMovementFlag::NAV_FLAG_WALLCLIMB:
 	case EAINavMovementFlag::NAV_FLAG_LADDER:

@@ -59,6 +59,7 @@ struct AvHAIPathNode
 	unsigned int FromMeshPoly = 0; // The nav mesh poly the start point resides on
 	unsigned int ToMeshPoly = 0; // The nav mesh poly the end point resides on
 	edict_t* MovementObject = nullptr;
+	int FlightHullIndex = head_hull; // For flying and swimming, the hull which this move has been checked with
 	Vector LastRecordedPosition = ZERO_VECTOR;
 	float TimeSinceMovement = 0.0f; // How long the bot has been frozen in place during this move
 	float TimeSinceProgressMade = 0.0f; // How long since the bot managed to make meaningful progress along this path node
@@ -75,6 +76,7 @@ struct AvHAIPathNode
 		FromMeshPoly = 0;
 		ToMeshPoly = 0;
 		MovementObject = nullptr;
+		FlightHullIndex = head_hull;
 		LastRecordedPosition = ZERO_VECTOR;
 		TimeSinceMovement = 0.0f;
 		TimeSinceProgressMade = 0.0f;
@@ -132,6 +134,7 @@ struct AvHAIPath
 	bool bIsPendingTermination = false;
 	bool bTriedGeneratingFlightPath = false;
 	bool bGeneratedFlightPath = false;
+	uint32_t FlightObstacleRevision = 0; // The state of the flight graph's obstacles when we generated the flight path
 
 	void Clear()
 	{
@@ -145,6 +148,7 @@ struct AvHAIPath
 		bIsPendingTermination = false;
 		bTriedGeneratingFlightPath = false;
 		bGeneratedFlightPath = false;
+		FlightObstacleRevision = 0;
 	}
 
 	void ClearFlightData()
@@ -152,6 +156,7 @@ struct AvHAIPath
 		FlightPathNodes.clear();
 		bTriedGeneratingFlightPath = false;
 		bGeneratedFlightPath = false;
+		FlightObstacleRevision = 0;
 	}
 
 	bool IsValidPath() const
@@ -173,7 +178,8 @@ struct AvHAIPath
 		return &PathNodes[CurrentNodeIndex];
 	}
 
-	bool GenerateFlightPath();
+	// Replaces every part of the path which can be flown (or swum) with a direct flight path. AgentLocation is where the bot is right now, as it could be well above the start of the path
+	bool GenerateFlightPath(const Vector& AgentLocation);
 
 	void JumpToPathNode(const AvHAIPathNode* PathNode)
 	{
@@ -417,6 +423,7 @@ bool AINAV_IsWallClimbMoveComplete(const NavAgentProfile* NavProfile, const edic
 bool AINAV_IsFlyMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode);
 
 bool AINAV_IsOffPathNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
+bool AINAV_IsOffFlyNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffWalkNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 bool AINAV_IsOffLadderNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode);
 // Can the bot get to the bottom of the fall (or at least further down) by carrying on towards the end point from where they are now?

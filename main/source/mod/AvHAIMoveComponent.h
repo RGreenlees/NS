@@ -339,6 +339,9 @@ struct AvHAIMoveComponent
 	// Let go of the wall, and then find a new path once we've landed
 	EAINavMoveResult ProgressAbortedClimb(AvHAIPath* Path);
 
+	// Finds a new path to the same destination from wherever we are now, including the flight path if we can fly or are swimming
+	bool RegeneratePath(AvHAIPath* Path);
+
 	void CheckBlockedByObjectAndReact(const AvHAIPath* Path, const std::vector<DynamicMapObjectHandle>& BlockingObjectHandles);
 
 	void RemoveMovementTask(const AvHAIMoveTask* Task);

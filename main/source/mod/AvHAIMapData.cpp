@@ -1305,12 +1305,19 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 			++it;
 		}
 
+		AIMAP_RefreshFlightObstacles(Object);
 		return;
 	}
 
-	if (Object->StopPoints.empty()) { return; }
-
 	// Door is not permanently blocking anything and can still be activated. We need to do a more nuanced take on how connections are modified
+	AIMAP_RefreshObjectConnections(Object);
+	AIMAP_RefreshFlightObstacles(Object);
+}
+
+void AIMAP_RefreshObjectConnections(DynamicMapObject* Object)
+{
+	if (!Object || !Object->IsValid() || Object->StopPoints.empty()) { return; }
+
 	// The idea is that if a connection is one-way, we detect how we can activate the door from that side and modify the connection flag accordingly
 	// Two-way connections will end up being treated like a one-way connection, so use 2 one-way connections if a door requires different capabilities for each side!
 
@@ -1319,6 +1326,8 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 	const NavAgentProfile* DefaultBase = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_DEFAULT);
 
 	NavAgentProfile TestProfile = *DefaultBase;
+
+	Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE;
 
 	for (auto it = Object->StopPoints[CurrStopIndex].AffectedConnections.begin(); it != Object->StopPoints[CurrStopIndex].AffectedConnections.end();)
 	{
@@ -1339,10 +1348,16 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 		if (!ThisTrigger || !ThisTrigger->IsValid())
 		{
 			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
+			Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
 		}
 		else if (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
 		{
 			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_WELD);
+
+			if (Object->FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_DISABLED)
+			{
+				Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_WELD;
+			}
 		}
 		else if (AIMAP_CanRideObjectInsteadOfFalling(Object, ThisConnection))
 		{
@@ -1351,6 +1366,63 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 
 		++it;
 	}
+}
+
+EAINavMovementFlag AIMAP_GetFlightBlockingFlag(const DynamicMapObject* Object)
+{
+	// We only care about solid objects which are at rest. If something is moving then we wait and see where it ends up
+	if (!Object || !Object->IsValid() || !Object->BlocksMovement() || Object->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+
+	// This is never going to move again
+	if (Object->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC) { return EAINavMovementFlag::NAV_FLAG_DISABLED; }
+
+	if (Object->Type == EAIDynamicMapObjectType::TRIGGER_WELD) { return EAINavMovementFlag::NAV_FLAG_WELD; }
+
+	// Anything else which doesn't move can simply be broken or pressed
+	if (!Object->IsRideablePlatformType()) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+
+	for (auto it = Object->StopPoints.begin(); it != Object->StopPoints.end(); it++)
+	{
+		// Off-mesh connections go past this object, so we already know how it can be activated from either side
+		if (!it->AffectedConnections.empty()) { return Object->FlightBlockingFlag; }
+	}
+
+	// The nav mesh knows nothing about this object, as it could be somewhere that you can only reach by flying. Go by what activates it instead
+	bool bNeedsWelding = false;
+
+	for (auto it = Object->Triggers.begin(); it != Object->Triggers.end(); it++)
+	{
+		const DynamicMapObject* ThisTrigger = it->GetObjectRef();
+
+		if (!ThisTrigger || !ThisTrigger->IsValid()) { continue; }
+
+		if (ThisTrigger->Type != EAIDynamicMapObjectType::TRIGGER_WELD) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+
+		bNeedsWelding = true;
+	}
+
+	return (bNeedsWelding) ? EAINavMovementFlag::NAV_FLAG_WELD : EAINavMovementFlag::NAV_FLAG_DISABLED;
+}
+
+void AIMAP_RefreshFlightObstacles(DynamicMapObject* Object)
+{
+	if (!Object) { return; }
+
+	const EAINavMovementFlag BlockingFlag = AIMAP_GetFlightBlockingFlag(Object);
+
+	if (BlockingFlag == EAINavMovementFlag::NAV_FLAG_NONE)
+	{
+		Object->ClearFlightObstacles();
+		return;
+	}
+
+	// If this object is already blocking the flight graph, then this updates the existing blocker rather than adding another
+	const FlightBlockerHandle NewBlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, BlockingFlag);
+
+	if (!NewBlockingHandle.IsValid()) { return; }
+
+	Object->FlightObstacles.clear();
+	Object->FlightObstacles.push_back(NewBlockingHandle);
 }
 
 void AIMAP_OnWeldableObjectBecomeIdle(DynamicMapObject* Object)
@@ -1441,68 +1513,7 @@ void AIMAP_OnStaticObjectBecomeIdle(DynamicMapObject* Object)
 
 void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object)
 {
-	if (!Object || !Object->IsValid()) { return; }
-
-	if (Object->StopPoints.empty()) { return; }
-
-	// The idea below is that if a connection is one-way, we detect how we can activate the door from that side and modify the connection flag accordingly
-	// Bidirectional connections will end up being treated like a one-way connection, so use 2 one-way connections if a door requires different capabilities for each side!
-
-	const int CurrStopIndex = (Object->NextStopIndex > 0) ? Object->NextStopIndex - 1 : Object->StopPoints.size() - 1;
-
-	const NavAgentProfile* DefaultBase = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_DEFAULT);
-
-	NavAgentProfile TestProfile = *DefaultBase;
-
-	EAINavMovementFlag FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE;
-
-	for (auto it = Object->StopPoints[CurrStopIndex].AffectedConnections.begin(); it != Object->StopPoints[CurrStopIndex].AffectedConnections.end();)
-	{
-		OffMeshConnectionHandle& ThisConnectionHandle = (*it);
-
-		const NavOffMeshConnection* ThisConnection = ThisConnectionHandle.GetConnectionRef();
-
-		if (!ThisConnection)
-		{
-			it = Object->StopPoints[CurrStopIndex].AffectedConnections.erase(it);
-			continue;
-		}
-
-		DynamicMapObjectHandle ThisTriggerHandle = AIMAP_GetBestTriggerForObject_Internal(&TestProfile, Object, ThisConnection->FromLocation);
-
-		const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
-
-		if (!ThisTrigger || !ThisTrigger->IsValid())
-		{
-			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
-			FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
-		}
-		else if (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
-		{
-			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_WELD);
-
-			if (FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_DISABLED)
-			{
-				FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_WELD;
-			}
-		}
-		else if (AIMAP_CanRideObjectInsteadOfFalling(Object, ThisConnection))
-		{
-			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
-		}
-
-		++it;
-	}
-
-	if (FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_NONE)
-	{
-		FlightBlockerHandle NewBlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, FlightBlockingFlag);
-
-		if (NewBlockingHandle.IsValid())
-		{
-			Object->FlightObstacles.push_back(NewBlockingHandle);
-		}
-	}
+	AIMAP_RefreshObjectConnections(Object);
 }
 
 void AIMAP_OnDynamicMapObjectBecomeIdle(DynamicMapObject* Object)
@@ -1521,12 +1532,15 @@ void AIMAP_OnDynamicMapObjectBecomeIdle(DynamicMapObject* Object)
 		AIMAP_OnMovingObjectBecomeIdle(Object);
 		break;
 	}
+
+	AIMAP_RefreshFlightObstacles(Object);
 }
 
 void AIMAP_OnDynamicMapObjectStopIdle(DynamicMapObject* Object)
 {
 	Object->UndoOffMeshConnectionChanges();
 	Object->ClearTemporaryObstacles();
+	Object->ClearFlightObstacles();
 }
 
 void AIMAP_LinkDynamicMapObjectsToTriggers()
@@ -1695,6 +1709,34 @@ bool AIMAP_DoesObjectBlockMove(const DynamicMapObject* Object, const Vector& Obj
 
 	// If the move starts inside the object then the bot will really be standing on it (e.g. a lowered lift covering the nav mesh), so it isn't in the way
 	return !Hit.fStartSolid && Hit.flFraction < 1.0f;
+}
+
+bool AIMAP_DoesObjectBlockFlight(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FlightStart, const Vector& FlightEnd, int HullIndex)
+{
+	if (!Object || !Object->IsValid()) { return false; }
+
+	// Shift the move rather than the object itself, so we can test the object at any of its stop points
+	const Vector Offset = ObjectLocation - UTIL_GetCentreOfEntity(Object->Edict);
+	const Vector Start = FlightStart - Offset;
+	const Vector End = FlightEnd - Offset;
+
+	TraceResult Hit;
+	UTIL_TraceModel(Start, End, HullIndex, Object->Edict, &Hit);
+
+	if (Hit.fStartSolid || Hit.fAllSolid)
+	{
+		// The flight path doesn't know about lifts, so it can start inside one if we're standing on it. That's fine as long as we're on our way out
+		UTIL_TraceModel(End, End, HullIndex, Object->Edict, &Hit);
+
+		return Hit.fStartSolid || Hit.fAllSolid;
+	}
+
+	if (Hit.flFraction >= 1.0f) { return false; }
+
+	// We're coming down to land on top of it, so it isn't in the way
+	const bool bIsLandingOnObject = Hit.vecPlaneNormal.z > 0.7f && vDist3DSq(Hit.vecEndPos, End) < sqrf(18.0f);
+
+	return !bIsLandingOnObject;
 }
 
 bool AIMAP_DoesObjectBlockFall(const DynamicMapObject* Object, const Vector& ObjectLocation, const Vector& FallStart, const Vector& FallEnd)
@@ -2197,7 +2239,7 @@ bool AIMAP_DoesObjectBlockPathPoint(const DynamicMapObject* Object, const Vector
 
 	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM))
 	{
-		return AIMAP_DoesObjectBlockMove(Object, ObjectLocation, FromLoc, ToLoc);
+		return AIMAP_DoesObjectBlockFlight(Object, ObjectLocation, FromLoc, ToLoc, PathNode->FlightHullIndex);
 	}
 
 	Vector TargetLoc = FromLoc + (ToLoc - FromLoc) * 0.5f;
@@ -2228,6 +2270,12 @@ bool AIMAP_WillNextStopClearPathPoint(const DynamicMapObject* Object, const AvHA
 bool AIMAP_HasPlayerPassedObject(const edict_t* Player, const DynamicMapObject* Object, const AvHAIPathNode* PathNode)
 {
 	if (FNullEnt(Player) || !Object || !Object->IsValid() || !PathNode || !PathNode->IsValidMove()) { return false; }
+
+	// If the rest of the move is clear, then it must be behind us
+	if (PathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY | EAINavMovementFlag::NAV_FLAG_SWIM))
+	{
+		return !AIMAP_DoesObjectBlockFlight(Object, UTIL_GetCentreOfEntity(Object->Edict), Player->v.origin, PathNode->ToLocation, PathNode->FlightHullIndex);
+	}
 
 	// Haven't set off yet, or have landed on something
 	if (Player->v.flags & FL_ONGROUND) { return false; }
@@ -2685,18 +2733,6 @@ void AIMAP_ApplyTempObstaclesToObject(DynamicMapObject* Object, EAINavArea Area)
 			CurrentPoint.y += CylinderRadius * 2.0f;
 		}
 	}
-
-	if (Area == EAINavArea::NAV_AREA_NULL || Area == EAINavArea::NAV_AREA_WELDABLE)
-	{
-		const auto Flags = Area == EAINavArea::NAV_AREA_WELDABLE ?
-			EAINavMovementFlag::NAV_FLAG_WELD : EAINavMovementFlag::NAV_FLAG_DISABLED;
-		FlightBlockerHandle NewFlightBlocker = AIFLIGHT_AddBlockingEdict(Object->Edict, Flags);
-
-		if (NewFlightBlocker.IsValid())
-		{
-			Object->FlightObstacles.push_back(NewFlightBlocker);
-		}
-	}
 }
 
 void AIMAP_RemoveAllTempObstaclesFromObject(DynamicMapObject* Object)
@@ -2723,7 +2759,12 @@ void AIMAP_ClearCachedMapData()
 	{
 		DynamicMapObject* ThisObject = &ObjIt->second;
 
-		if (!ThisObject || !ThisObject->IsValid()) { continue; }
+		if (!ThisObject) { continue; }
+
+		// The flight graph isn't reloaded between rounds, so clear these even if the object itself has gone
+		ThisObject->ClearFlightObstacles();
+
+		if (!ThisObject->IsValid()) { continue; }
 
 		ThisObject->UndoOffMeshConnectionChanges();
 		ThisObject->ClearTemporaryObstacles();
@@ -3385,6 +3426,11 @@ void DynamicMapObject::ClearTemporaryObstacles()
 		AIMESH_RemoveTemporaryObstacle(ThisObstacle);
 	}
 
+	TempObstacles.clear();
+}
+
+void DynamicMapObject::ClearFlightObstacles()
+{
 	for (auto ObsIt = FlightObstacles.begin(); ObsIt != FlightObstacles.end(); ObsIt++)
 	{
 		FlightBlockerHandle& ThisObstacle = (*ObsIt);
@@ -3392,7 +3438,6 @@ void DynamicMapObject::ClearTemporaryObstacles()
 		AIFLIGHT_RemoveBlockingEdict(ThisObstacle);
 	}
 
-	TempObstacles.clear();
 	FlightObstacles.clear();
 }
 
@@ -3413,6 +3458,7 @@ void DynamicMapObject::Destroy()
 
 	UndoOffMeshConnectionChanges();
 	ClearTemporaryObstacles();
+	ClearFlightObstacles();
 
 	ObjectRef = nullptr;
 	Edict = NULL;

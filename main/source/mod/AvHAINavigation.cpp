@@ -1032,6 +1032,9 @@ bool AINAV_IsOffPathNode(const NavAgentProfile* NavProfile, const edict_t* AIPla
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
 			return AINAV_IsOffPhaseGateNode(NavProfile, AIPlayer, PathNode);
+		case EAINavMovementFlag::NAV_FLAG_FLY:
+		case EAINavMovementFlag::NAV_FLAG_SWIM:
+			return AINAV_IsOffFlyNode(NavProfile, AIPlayer, PathNode);
 		default:
 			return AINAV_IsOffWalkNode(NavProfile, AIPlayer, PathNode);
 	}
@@ -1057,6 +1060,27 @@ bool AINAV_IsOffWalkNode(const NavAgentProfile* NavProfile, const edict_t* AIPla
 	if (vEquals2D(NearestPointOnLine, PathNode->ToLocation) && !AINAV_IsPointDirectlyReachable(NavProfile, FloorLocation, PathNode->ToLocation)) { return true; }
 
 	return false;
+}
+
+bool AINAV_IsOffFlyNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
+{
+	if (!NavProfile || !UTIL_IsEdictActive(AIPlayer) || !PathNode || !PathNode->IsValidMove()) { return true; }
+
+	const Vector BotLocation = AIPlayer->v.origin;
+	const Vector NearestPointOnLine = vClosestPointOnLine(PathNode->FromLocation, PathNode->ToLocation, BotLocation);
+
+	if (vDist3DSq(BotLocation, NearestPointOnLine) < sqrf(32.0f)) { return false; }
+
+	// We've been knocked away from the path, but that doesn't matter if we can still go straight to the end of this move
+	TraceResult Hit;
+	UTIL_TraceHull(BotLocation, PathNode->ToLocation, ignore_monsters, head_hull, AIPlayer->v.pContainingEntity, &Hit);
+
+	if (!Hit.fStartSolid && Hit.flFraction >= 1.0f) { return false; }
+
+	// A door or lift is only temporarily in the way, so we handle those separately
+	const DynamicMapObjectHandle HitObjectHandle = AIMAP_GetDynamicObjectByEdict(Hit.pHit);
+
+	return !HitObjectHandle.IsValid();
 }
 
 bool AINAV_IsOffLadderNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
@@ -2272,175 +2296,129 @@ bool AINAV_TraceMovementSegment(const Vector MoveOrigin, const Vector Direction,
 	return true;
 }
 
-bool AvHAIPath::GenerateFlightPath()
+// Finds a flight path between the two points and adds it to the end of the supplied list. Leaves the list alone if there isn't one
+static bool AINAV_AppendFlightPath(const NavAgentProfile& NavProfile, const Vector& FromLocation, const Vector& ToLocation, AvHAIPathList& OutPath)
+{
+	std::vector<FlightPathNode> FlightNodes;
+
+	if (!AIFLIGHT_FindPath(FromLocation, ToLocation, NavProfile, 16.0f, FlightNodes)) { return false; }
+
+	for (const FlightPathNode& FlightNode : FlightNodes)
+	{
+		const bool bStartsInWater = UTIL_IsPointInSwimArea(FlightNode.FromLocation);
+
+		// If we can fly, then take off as we leave the water rather than trying to swim through the air
+		const bool bIsSwimMove = (NavProfile.bFlyingProfile)
+			? bStartsInWater && UTIL_IsPointInSwimArea(FlightNode.ToLocation)
+			: bStartsInWater;
+
+		AvHAIPathNode NewNode;
+		NewNode.FromLocation = FlightNode.FromLocation;
+		NewNode.ToLocation = FlightNode.ToLocation;
+		NewNode.FlightHullIndex = FlightNode.HullIndex;
+		NewNode.MovementArea = (FlightNode.bCrouch)
+			? EAINavArea::NAV_AREA_CROUCH
+			: EAINavArea::NAV_AREA_WALK;
+		NewNode.MovementFlag = (bIsSwimMove)
+			? EAINavMovementFlag::NAV_FLAG_SWIM
+			: EAINavMovementFlag::NAV_FLAG_FLY;
+
+		OutPath.push_back(NewNode);
+	}
+
+	return true;
+}
+
+bool AvHAIPath::GenerateFlightPath(const Vector& AgentLocation)
 {
 	if (!IsValidPath()) { return false; }
 
-	int32 FlightStartPoint = 0;
+	bTriedGeneratingFlightPath = true;
+	bGeneratedFlightPath = false;
+	FlightObstacleRevision = AIFLIGHT_GetObstacleRevision();
 
 	const bool bCanFly = GeneratedWithProfile.bFlyingProfile;
+	const bool bAgentCanStartFlight = bCanFly || UTIL_IsPointInSwimArea(AgentLocation);
 
-	const EAINavMovementFlag TeleportFlags = (EAINavMovementFlag::NAV_FLAG_TELEPORT | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1 | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2);
-	const EAINavMovementFlag OtherNonFlyFlags = (EAINavMovementFlag::NAV_FLAG_WELD | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1 | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2);
+	// These need the bot to stop and do something at a specific place. Everything else can be flown past, including lifts: if one is in the way of the flight path then it is treated like any other obstacle
+	const EAINavMovementFlag NonFlightFlags = (EAINavMovementFlag::NAV_FLAG_TELEPORT | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1 | EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2
+		| EAINavMovementFlag::NAV_FLAG_WELD | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM1 | EAINavMovementFlag::NAV_FLAG_BLOCKAGE_TEAM2);
 
-	AvHAIPathList FlightMergedPath;
+	const int32 NumNodes = GetPathSize();
 
-	// Quick early exit: if the whole path requires no special movements that are incompatible with flying (e.g. operating a lift) then just generate a full flight path for the whole thing.
-	if (bCanFly)
+	AvHAIPathList MergedPath;
+	std::vector<bool> CanFlyNode(NumNodes, false);
+
+	for (int32 i = 0; i < NumNodes; i++)
 	{
-		if (!EnumHasAnyFlags(RequiredMoveFlags, TeleportFlags | OtherNonFlyFlags | EAINavMovementFlag::NAV_FLAG_PLATFORM))
-		{
-			std::vector<FlightPathNode> FlightNodes;
+		const AvHAIPathNode& ThisNode = PathNodes[i];
 
-			const bool bSucceeded = AIFLIGHT_FindPath(GetStartPoint(), GetFinalDestination(), GeneratedWithProfile, 16.0f, FlightNodes);
+		if (ThisNode.HasMovementFlag(NonFlightFlags)) { continue; }
 
-			if (bSucceeded)
-			{
-				for (const FlightPathNode& FlightNode : FlightNodes)
-				{
-					AvHAIPathNode NewNode;
-					NewNode.FromLocation = FlightNode.FromLocation;
-					NewNode.ToLocation = FlightNode.ToLocation;
-					NewNode.MovementArea = (FlightNode.bCrouch)
-						? EAINavArea::NAV_AREA_CROUCH
-						: EAINavArea::NAV_AREA_WALK;
-					NewNode.MovementFlag = (UTIL_IsPointInSwimArea(FlightNode.FromLocation))
-						? EAINavMovementFlag::NAV_FLAG_SWIM
-						: EAINavMovementFlag::NAV_FLAG_FLY;
-
-					FlightMergedPath.push_back(NewNode);
-				}
-
-				PathNodes = std::move(FlightMergedPath);
-			}
-
-			bTriedGeneratingFlightPath = true;
-
-			return bSucceeded;
-		}
+		CanFlyNode[i] = bCanFly || (UTIL_IsPointInSwimArea(ThisNode.FromLocation) && UTIL_IsPointInSwimArea(ThisNode.ToLocation));
 	}
 
-	for (int32 i = 0; i < PathNodes.size(); i++)
+	// Flies from the start of the first node to the end of the last node. The very first move starts from wherever the bot is right now
+	const auto FlyNodes = [&](int32 FirstNode, int32 LastNode)
 	{
-		const AvHAIPathNode* ThisNode = GetNodeAtIndex(i);
+		const Vector FlightStart = (FirstNode == 0 && bAgentCanStartFlight) ? AgentLocation : PathNodes[FirstNode].FromLocation;
 
-		bool bCanIncludeNodeInFlight = bCanFly || (UTIL_IsPointInSwimArea(ThisNode->FromLocation) && UTIL_IsPointInSwimArea(ThisNode->ToLocation));
+		if (!AINAV_AppendFlightPath(GeneratedWithProfile, FlightStart, PathNodes[LastNode].ToLocation, MergedPath)) { return false; }
 
-		if (bCanIncludeNodeInFlight)
+		bGeneratedFlightPath = true;
+		return true;
+	};
+
+	for (int32 FirstNode = 0; FirstNode < NumNodes;)
+	{
+		if (!CanFlyNode[FirstNode])
 		{
-			bCanIncludeNodeInFlight = !ThisNode->HasMovementFlag(TeleportFlags | OtherNonFlyFlags);
+			MergedPath.push_back(PathNodes[FirstNode]);
+			FirstNode++;
+			continue;
 		}
 
-		// Now we check to see if a platform is in our way
-		if (bCanIncludeNodeInFlight)
+		int32 LastNode = FirstNode;
+
+		while (LastNode + 1 < NumNodes && CanFlyNode[LastNode + 1]) { LastNode++; }
+
+		if (FlyNodes(FirstNode, LastNode))
 		{
-			if (ThisNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PLATFORM))
-			{
-				std::vector<FlightPathNode> FlightNodes;
-
-				const bool bSucceeded = AIFLIGHT_FindPath(ThisNode->FromLocation, ThisNode->ToLocation, GeneratedWithProfile, 16.0f, FlightNodes);
-
-				if (bSucceeded)
-				{
-					for (const FlightPathNode& FlightNode : FlightNodes)
-					{
-						AvHAIPathNode TestPathNode;
-						TestPathNode.FromLocation = FlightNode.FromLocation;
-						TestPathNode.ToLocation = FlightNode.ToLocation;
-						TestPathNode.MovementFlag = EAINavMovementFlag::NAV_FLAG_FLY;
-						TestPathNode.MovementArea = EAINavArea::NAV_AREA_WALK;
-
-						const DynamicMapObjectHandle BlockingObjectHandle = AIMAP_FindObjectBlockingPathPoint(&TestPathNode, DynamicMapObjectHandle());
-
-						if (BlockingObjectHandle.IsValid())
-						{
-							bCanIncludeNodeInFlight = false;
-							break;
-						}
-					}
-				}
-			}
+			FirstNode = LastNode + 1;
+			continue;
 		}
 
-		if (!bCanIncludeNodeInFlight)
+		// We can't fly the whole way, most likely because of a door which can only be opened from one side. Fly as far as the obstacle, deal with it on the ground, and then carry on flying
+		int32 SectionStart = FirstNode;
+
+		for (int32 i = FirstNode; i <= LastNode; i++)
 		{
-			if (FlightStartPoint < i)
+			const bool bIsBlocked = AIMAP_FindObjectBlockingPathPoint(&PathNodes[i], DynamicMapObjectHandle()).IsValid();
+
+			if (!bIsBlocked && i < LastNode) { continue; }
+
+			const int32 SectionEnd = (bIsBlocked) ? i - 1 : i;
+
+			if (SectionEnd >= SectionStart && !FlyNodes(SectionStart, SectionEnd))
 			{
-				const AvHAIPathNode* StartNode = GetNodeAtIndex(FlightStartPoint);
-
-				std::vector<FlightPathNode> FlightNodes;
-
-				const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, ThisNode->FromLocation, GeneratedWithProfile, 16.0f, FlightNodes);
-
-				if (bSucceeded)
-				{
-					for (const FlightPathNode& FlightNode : FlightNodes)
-					{
-						AvHAIPathNode NewNode;
-						NewNode.FromLocation = FlightNode.FromLocation;
-						NewNode.ToLocation = FlightNode.ToLocation;
-						NewNode.MovementArea = (FlightNode.bCrouch)
-							? EAINavArea::NAV_AREA_CROUCH
-							: EAINavArea::NAV_AREA_WALK;
-						NewNode.MovementFlag = (UTIL_IsPointInSwimArea(FlightNode.FromLocation))
-							? EAINavMovementFlag::NAV_FLAG_SWIM
-							: EAINavMovementFlag::NAV_FLAG_FLY;
-
-						FlightMergedPath.push_back(NewNode);
-					}
-				}
-				else
-				{
-					for (int32 ii = FlightStartPoint; ii <= i; ii++)
-					{
-						FlightMergedPath.push_back(*GetNodeAtIndex(ii));
-					}
-				}
+				MergedPath.insert(MergedPath.end(), PathNodes.begin() + SectionStart, PathNodes.begin() + SectionEnd + 1);
 			}
 
-			FlightMergedPath.push_back(*ThisNode);
-			FlightStartPoint = i + 1;
+			if (bIsBlocked)
+			{
+				MergedPath.push_back(PathNodes[i]);
+			}
+
+			SectionStart = i + 1;
 		}
+
+		FirstNode = LastNode + 1;
 	}
 
-	if (FlightStartPoint < PathNodes.size() - 1)
-	{
-		const AvHAIPathNode* StartNode = GetNodeAtIndex(FlightStartPoint);
-		const AvHAIPathNode* EndNode = GetNodeAtIndex(PathNodes.size() - 1);
+	if (!bGeneratedFlightPath) { return false; }
 
-		std::vector<FlightPathNode> FlightNodes;
+	PathNodes = std::move(MergedPath);
+	CurrentNodeIndex = 0;
 
-		const bool bSucceeded = AIFLIGHT_FindPath(StartNode->FromLocation, EndNode->FromLocation, GeneratedWithProfile, 16.0f, FlightNodes);
-
-		if (bSucceeded)
-		{
-			for (const FlightPathNode& FlightNode : FlightNodes)
-			{
-				AvHAIPathNode NewNode;
-				NewNode.FromLocation = FlightNode.FromLocation;
-				NewNode.ToLocation = FlightNode.ToLocation;
-				NewNode.MovementArea = (FlightNode.bCrouch)
-					? EAINavArea::NAV_AREA_CROUCH
-					: EAINavArea::NAV_AREA_WALK;
-				NewNode.MovementFlag = (UTIL_IsPointInSwimArea(FlightNode.FromLocation))
-					? EAINavMovementFlag::NAV_FLAG_SWIM
-					: EAINavMovementFlag::NAV_FLAG_FLY;
-
-				FlightMergedPath.push_back(NewNode);
-			}
-		}
-		else
-		{
-			for (int32 ii = FlightStartPoint; ii <= PathNodes.size() - 1; ii++)
-			{
-				FlightMergedPath.push_back(*GetNodeAtIndex(ii));
-			}
-		}
-	}
-
-	PathNodes = std::move(FlightMergedPath);
-
-	bTriedGeneratingFlightPath = true;
-
-	return bGeneratedFlightPath;
+	return true;
 }
