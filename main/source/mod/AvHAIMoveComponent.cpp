@@ -91,6 +91,79 @@ static bool ComputeIdealAirVelocityXY(
 	return true;
 }
 
+// Where should we start looking for a path from? Flying bots go from exactly where they are, and everyone else has to start from the ground
+static Vector GetPathStartLocation(const AvHAIPlayer* AIPlayer, const NavAgentProfile* NavProfile)
+{
+	return (NavProfile && NavProfile->bFlyingProfile)
+		? AIPlayer->GetLocation()
+		: UTIL_GetFloorUnderEntity(AIPlayer->Edict);
+}
+
+// Finds an enemy structure which is completely blocking our way while flying, so has to be destroyed to get past. The flight graph only knows about the
+// map itself, so it can take us through a gap which someone has since built in. Returns null if there's nothing there, or if there's space to go around it
+static const AvHAIBuildableStructure* GetStructureBlockingFlight(const AvHAIPathNode* PathNode, const edict_t* AIPlayer, AvHTeamNumber Team)
+{
+	const edict_t* BlockingEdict = AITAC_GetStructureBlockingTrace(PathNode->FromLocation, PathNode->ToLocation, head_hull, AIPlayer);
+
+	if (FNullEnt(BlockingEdict)) { return nullptr; }
+
+	const AvHAIBuildableStructure* Structure = AITAC_GetStructureFromEdict(BlockingEdict);
+
+	if (!Structure || Structure->Team == Team) { return nullptr; }
+
+	const Vector StructureCentre = UTIL_GetCentreOfEntity(BlockingEdict);
+	const Vector NearestPoint = vClosestPointOnLine(PathNode->FromLocation, PathNode->ToLocation, StructureCentre);
+	const Vector Direction = vGetNormalized(PathNode->ToLocation - PathNode->FromLocation);
+
+	// How far to stay from the structure so that we don't touch it. This is just over half of our own width
+	const float BodyClearance = 16.0f;
+	const Vector HalfSize = BlockingEdict->v.size * 0.5f;
+	const float Clearance = vSize3D(HalfSize) + BodyClearance;
+
+	// Only look at the part of the path which is next to the structure
+	const Vector StartPoint = NearestPoint - (Direction * fminf(Clearance, vDist3D(NearestPoint, PathNode->FromLocation)));
+	const Vector EndPoint = NearestPoint + (Direction * fminf(Clearance, vDist3D(NearestPoint, PathNode->ToLocation)));
+
+	// If we're going straight up or down then any direction will do
+	const Vector UpVector = Vector(0.0f, 0.0f, 1.0f);
+	const Vector RightVector = (fabsf(Direction.z) > 0.95f)
+		? Vector(1.0f, 0.0f, 0.0f)
+		: vGetNormalized(vCrossProduct(Direction, UpVector));
+	const Vector OverVector = vGetNormalized(vCrossProduct(RightVector, Direction));
+
+	const Vector SideDirections[8] =
+	{
+		OverVector,
+		RightVector,
+		-RightVector,
+		vGetNormalized(OverVector + RightVector),
+		vGetNormalized(OverVector - RightVector),
+		-OverVector,
+		vGetNormalized(-OverVector + RightVector),
+		vGetNormalized(-OverVector - RightVector)
+	};
+
+	for (const Vector& SideDirection : SideDirections)
+	{
+		// How far the structure sticks out on this side of the path
+		const float SideSize = (fabsf(SideDirection.x) * HalfSize.x) + (fabsf(SideDirection.y) * HalfSize.y) + (fabsf(SideDirection.z) * HalfSize.z);
+		const float SideDistance = fmaxf(vDotProduct(StructureCentre - NearestPoint, SideDirection) + SideSize + BodyClearance, 0.0f);
+
+		const Vector SideStart = StartPoint + (SideDirection * SideDistance);
+		const Vector SideEnd = EndPoint + (SideDirection * SideDistance);
+
+		// See if we could move over to this side, go past the structure, and then come back again
+		if (!UTIL_QuickHullTrace(AIPlayer, StartPoint, SideStart, head_hull)) { continue; }
+		if (!UTIL_QuickHullTrace(AIPlayer, SideStart, SideEnd, head_hull)) { continue; }
+		if (!UTIL_QuickHullTrace(AIPlayer, SideEnd, EndPoint, head_hull)) { continue; }
+		if (!FNullEnt(AITAC_GetStructureBlockingTrace(SideStart, SideEnd, head_hull, AIPlayer))) { continue; }
+
+		return nullptr;
+	}
+
+	return Structure;
+}
+
 void AvHAIMoveComponent::Initialize(AvHAIPlayer* NewOwningAIPlayer)
 {
 	OwningAIPlayer = NewOwningAIPlayer;
@@ -414,6 +487,15 @@ bool AvHAIMoveComponent::CheckAndAddRequiredMovementTasks(const AvHAIPath* Path,
 			}
 		}
 
+		// Nothing marks these on a flight path, so check for ourselves. Only look at where we are now and where we're going next, to keep it quick
+		if (FutureNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_FLY) && (FutureNode == CurrentPathNode || FutureNode == Path->GetNextPathNode()))
+		{
+			const AvHAIBuildableStructure* BlockingStructure = GetStructureBlockingFlight(FutureNode, Edict, Team);
+
+			// TODO: Replace with attack task
+			if (BlockingStructure && AINAV_AddBreakMovementTask(ActiveNavProfile, FutureNode->FromLocation, BlockingStructure->Edict, nullptr, Task, CurrentPathNode)) { return true; }
+		}
+
 		const std::vector<DynamicMapObjectHandle> BlockingObjectHandles = AIMAP_FindAllObjectsBlockingPathPoint(FutureNode);
 
 		for (const DynamicMapObjectHandle& BlockingObjectHandle : BlockingObjectHandles)
@@ -476,11 +558,14 @@ bool AvHAIMoveComponent::RegeneratePath(AvHAIPath* Path)
 {
 	if (!Path || !Path->IsValidPath()) { return false; }
 
-	const Vector FromLocation = UTIL_GetFloorUnderEntity(OwningAIPlayer->Edict);
+	const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, OwningAIPlayer->GetNavProfile());
 
 	if (!AINAV_FindPathClosestToPoint(OwningAIPlayer->GetNavProfile(), FromLocation, Path->GetFinalDestination(), Path, OwningAIPlayer->GetPlayerRadius())) { return false; }
 
-	Path->GenerateFlightPath(OwningAIPlayer->GetLocation());
+	if (!Path->bTriedGeneratingFlightPath)
+	{
+		Path->GenerateFlightPath(OwningAIPlayer->GetLocation());
+	}
 
 	return true;
 }
@@ -4642,7 +4727,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressWeldTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+		const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, ActiveNavProfile);
 
 		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
 
@@ -4710,7 +4795,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressObtainWeaponTask(AvHAIMoveTask* Mov
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(BotLocation, TargetObject);
 
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+		const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, &CheckNavProfile);
 
 		const bool bSuccess = AINAV_FindPathClosestToPoint(&CheckNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, kArmoryBuildDistance);
 
@@ -4911,7 +4996,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressBreakTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+		const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, ActiveNavProfile);
 
 		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, GetMaxIdealWeaponRange(DesiredWeapon));
 
@@ -5232,7 +5317,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressMoveTask(AvHAIMoveTask* MoveTask)
 
 	if (!MoveTask->HasPath() || MoveTask->TaskPath.UsedNavMesh != ActiveNavProfile->MeshIndex)
 	{
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+		const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, ActiveNavProfile);
 
 		const bool bSuccess = AINAV_FindPathClosestToPoint(ActiveNavProfile, FromLocation, MoveTask->TaskLocation, &MoveTask->TaskPath, OwningAIPlayer->GetPlayerRadius());
 
@@ -5301,7 +5386,7 @@ EAINavMoveResult AvHAIMoveComponent::ProgressUseTask(AvHAIMoveTask* MoveTask)
 	{
 		const Vector ClosestPoint = UTIL_GetClosestPointOnEntityToLocation(OwningAIPlayer->GetEyePosition(), MoveTask->TaskTarget);
 
-		const Vector FromLocation = UTIL_GetFloorUnderEntity(Edict);
+		const Vector FromLocation = GetPathStartLocation(OwningAIPlayer, &NavProfile);
 
 		const bool bSuccess = AINAV_FindPathClosestToPoint(&NavProfile, FromLocation, ClosestPoint, &MoveTask->TaskPath, max_ai_use_reach);
 

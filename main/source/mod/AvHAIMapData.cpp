@@ -609,26 +609,76 @@ void AIMAP_InitializeDynamicMapObject(DynamicMapObject* Object)
 	AIMAP_SetDynamicObjectStatus(Object, EAIDynamicMapObjectState::OBJECTSTATE_IDLE);
 }
 
+// Checks whether the object has been locked by its master (e.g. a button which does nothing until something else has been welded)
+static void AIMAP_UpdateDynamicObjectActiveState(DynamicMapObject* Object)
+{
+	CBaseToggle* ToggleEntityRef = dynamic_cast<CBaseToggle*>(CBaseEntity::Instance(Object->Edict));
+
+	const bool bNewActiveState = (ToggleEntityRef)
+		? !ToggleEntityRef->IsLockedByMaster()
+		: true;
+
+	Object->bActiveStateChanged = (Object->bIsActive != bNewActiveState);
+	Object->bIsActive = bNewActiveState;
+}
+
+// Forgets about any triggers which can't be used any more. Returns true if the ways to activate this object have changed since the last update,
+// either because a trigger has gone or because one has been locked or unlocked
+static bool AIMAP_UpdateDynamicObjectTriggers(DynamicMapObject* Object)
+{
+	bool bTriggersChanged = false;
+
+	for (auto TriggerIt = Object->Triggers.begin(); TriggerIt != Object->Triggers.end();)
+	{
+		const DynamicMapObject* ThisTriggerRef = TriggerIt->GetObjectRef();
+
+		if (!ThisTriggerRef || !ThisTriggerRef->IsValid() || ThisTriggerRef->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC)
+		{
+			TriggerIt = Object->Triggers.erase(TriggerIt);
+			bTriggersChanged = true;
+			continue;
+		}
+
+		if (ThisTriggerRef->bActiveStateChanged)
+		{
+			bTriggersChanged = true;
+		}
+
+		++TriggerIt;
+	}
+
+	return bTriggersChanged;
+}
+
+// The ways to activate this object have changed, so work out again what's needed to get past it from each side
+static void AIMAP_OnDynamicObjectTriggersChanged(DynamicMapObject* Object)
+{
+	if (!Object->IsRideablePlatformType()) { return; }
+
+	// If it's moving then this will be worked out when it comes to rest
+	if (Object->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { return; }
+
+	Object->UndoOffMeshConnectionChanges();
+
+	AIMAP_RefreshObjectConnections(Object);
+	AIMAP_RefreshFlightObstacles(Object);
+}
+
 void AIMAP_UpdateDynamicMapObjects()
 {
 	if (DynamicMapObjects.empty()) { return; }
 
 	bool bListModified = false;
 
+	// Find out which triggers are locked or otherwise unusable before updating the states of the objects they trigger.
 	for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end();)
 	{
 		DynamicMapObject* ThisObject = &it->second;
 
-		if (!ThisObject)
-		{
-			it = DynamicMapObjects.erase(it);
-			bListModified = true;
-			continue;
-		}
-
 		if (!ThisObject->IsValid() && !ThisObject->bPendingDestroy)
 		{
 			ThisObject->Destroy();
+			ThisObject->bPendingDestroy = true;
 		}
 
 		if (ThisObject->bPendingDestroy)
@@ -638,35 +688,24 @@ void AIMAP_UpdateDynamicMapObjects()
 			continue;
 		}
 
-		for (auto TriggerIt = ThisObject->Triggers.begin(); TriggerIt != ThisObject->Triggers.end();)
-		{
-			const DynamicMapObjectHandle& ThisTrigger = *TriggerIt;
+		AIMAP_UpdateDynamicObjectActiveState(ThisObject);
 
-			DynamicMapObject* ThisTriggerRef = ThisTrigger.GetObjectRef_Mutable();
+		++it;
+	}
 
-			if (!ThisTriggerRef || !ThisTriggerRef->IsValid() || ThisTriggerRef->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC)
-			{
-				TriggerIt = ThisObject->Triggers.erase(TriggerIt);
-				continue;
-			}
+	for (auto it = DynamicMapObjects.begin(); it != DynamicMapObjects.end(); it++)
+	{
+		DynamicMapObject* ThisObject = &it->second;
 
-			++TriggerIt;
-		}
-
-		CBaseToggle* ToggleEntityRef = dynamic_cast<CBaseToggle*>(CBaseEntity::Instance(ThisObject->Edict));
-
-		if (ToggleEntityRef)
-		{
-			ThisObject->bIsActive = !ToggleEntityRef->IsLockedByMaster();
-		}
-		else
-		{
-			ThisObject->bIsActive = true;
-		}
+		const bool bTriggersChanged = AIMAP_UpdateDynamicObjectTriggers(ThisObject);
 
 		if (ThisObject->State == EAIDynamicMapObjectState::OBJECTSTATE_START)
 		{
 			AIMAP_InitializeDynamicMapObject(ThisObject);
+		}
+		else if (bTriggersChanged)
+		{
+			AIMAP_OnDynamicObjectTriggersChanged(ThisObject);
 		}
 
 		switch (ThisObject->Type)
@@ -699,8 +738,6 @@ void AIMAP_UpdateDynamicMapObjects()
 			default:
 				break;
 		}
-
-		++it;
 	}
 
 	if (bListModified)
@@ -1314,6 +1351,19 @@ void AIMAP_ForceRefreshDynamicObjectConnections(DynamicMapObject* Object)
 	AIMAP_RefreshFlightObstacles(Object);
 }
 
+// What does a bot need to be able to do to activate this object from a location? Returns NAV_FLAG_DISABLED if there's no way to do it from there
+static EAINavMovementFlag AIMAP_GetFlagNeededToActivateObject(const NavAgentProfile* NavProfile, const DynamicMapObject* Object, const Vector& Location)
+{
+	const DynamicMapObjectHandle BestTriggerHandle = AIMAP_GetBestTriggerForObject_Internal(NavProfile, Object, Location);
+	const DynamicMapObject* BestTrigger = BestTriggerHandle.GetObjectRef();
+
+	if (!BestTrigger || !BestTrigger->IsValid()) { return EAINavMovementFlag::NAV_FLAG_DISABLED; }
+
+	return (BestTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
+		? EAINavMovementFlag::NAV_FLAG_WELD
+		: EAINavMovementFlag::NAV_FLAG_NONE;
+}
+
 void AIMAP_RefreshObjectConnections(DynamicMapObject* Object)
 {
 	if (!Object || !Object->IsValid() || Object->StopPoints.empty()) { return; }
@@ -1327,7 +1377,8 @@ void AIMAP_RefreshObjectConnections(DynamicMapObject* Object)
 
 	NavAgentProfile TestProfile = *DefaultBase;
 
-	Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE;
+	// Remember what we find for each connection, so that the flight graph can be updated to match. See AIMAP_GetFlightBlockingFlags
+	Object->BlockedCrossings.clear();
 
 	for (auto it = Object->StopPoints[CurrStopIndex].AffectedConnections.begin(); it != Object->StopPoints[CurrStopIndex].AffectedConnections.end();)
 	{
@@ -1341,23 +1392,16 @@ void AIMAP_RefreshObjectConnections(DynamicMapObject* Object)
 			continue;
 		}
 
-		DynamicMapObjectHandle ThisTriggerHandle = AIMAP_GetBestTriggerForObject_Internal(&TestProfile, Object, ThisConnection->FromLocation);
+		DynamicMapObjectCrossing ThisCrossing;
+		ThisCrossing.FromLocation = ThisConnection->FromLocation;
+		ThisCrossing.ToLocation = ThisConnection->ToLocation;
+		ThisCrossing.RequiredFlag = AIMAP_GetFlagNeededToActivateObject(&TestProfile, Object, ThisConnection->FromLocation);
 
-		const DynamicMapObject* ThisTrigger = ThisTriggerHandle.GetObjectRef();
+		Object->BlockedCrossings.push_back(ThisCrossing);
 
-		if (!ThisTrigger || !ThisTrigger->IsValid())
+		if (ThisCrossing.RequiredFlag != EAINavMovementFlag::NAV_FLAG_NONE)
 		{
-			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_DISABLED);
-			Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
-		}
-		else if (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD)
-		{
-			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, EAINavMovementFlag::NAV_FLAG_WELD);
-
-			if (Object->FlightBlockingFlag != EAINavMovementFlag::NAV_FLAG_DISABLED)
-			{
-				Object->FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_WELD;
-			}
+			AIMESH_ModifyOffMeshConnectionFlag(ThisConnectionHandle, ThisCrossing.RequiredFlag);
 		}
 		else if (AIMAP_CanRideObjectInsteadOfFalling(Object, ThisConnection))
 		{
@@ -1368,27 +1412,133 @@ void AIMAP_RefreshObjectConnections(DynamicMapObject* Object)
 	}
 }
 
-EAINavMovementFlag AIMAP_GetFlightBlockingFlag(const DynamicMapObject* Object)
+// Returns whichever of the two flags is harder to get past
+static EAINavMovementFlag AIMAP_GetMostRestrictiveFlag(EAINavMovementFlag FirstFlag, EAINavMovementFlag SecondFlag)
 {
-	// We only care about solid objects which are at rest. If something is moving then we wait and see where it ends up
-	if (!Object || !Object->IsValid() || !Object->BlocksMovement() || Object->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+	if (EnumHasAnyFlags(FirstFlag | SecondFlag, EAINavMovementFlag::NAV_FLAG_DISABLED)) { return EAINavMovementFlag::NAV_FLAG_DISABLED; }
+	if (EnumHasAnyFlags(FirstFlag | SecondFlag, EAINavMovementFlag::NAV_FLAG_WELD)) { return EAINavMovementFlag::NAV_FLAG_WELD; }
 
-	// This is never going to move again
-	if (Object->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC) { return EAINavMovementFlag::NAV_FLAG_DISABLED; }
+	return EAINavMovementFlag::NAV_FLAG_NONE;
+}
 
-	if (Object->Type == EAIDynamicMapObjectType::TRIGGER_WELD) { return EAINavMovementFlag::NAV_FLAG_WELD; }
+// Works out the flags for each direction using the off-mesh connections which go past the object, so that flying and walking bots follow the same rules
+static DynamicMapObjectFlightFlags AIMAP_GetFlightFlagsFromConnections(const DynamicMapObject* Object)
+{
+	EAINavMovementFlag StrictestFlag = EAINavMovementFlag::NAV_FLAG_NONE;
 
-	// Anything else which doesn't move can simply be broken or pressed
-	if (!Object->IsRideablePlatformType()) { return EAINavMovementFlag::NAV_FLAG_NONE; }
-
-	for (auto it = Object->StopPoints.begin(); it != Object->StopPoints.end(); it++)
+	for (auto it = Object->BlockedCrossings.begin(); it != Object->BlockedCrossings.end(); it++)
 	{
-		// Off-mesh connections go past this object, so we already know how it can be activated from either side
-		if (!it->AffectedConnections.empty()) { return Object->FlightBlockingFlag; }
+		StrictestFlag = AIMAP_GetMostRestrictiveFlag(StrictestFlag, it->RequiredFlag);
 	}
 
-	// The nav mesh knows nothing about this object, as it could be somewhere that you can only reach by flying. Go by what activates it instead
-	bool bNeedsWelding = false;
+	// If we can't tell which direction is which, then play it safe and use the strictest flag for both
+	const DynamicMapObjectFlightFlags SameBothWays = DynamicMapObjectFlightFlags(StrictestFlag);
+
+	// It isn't blocking any connections where it is now
+	if (Object->BlockedCrossings.empty()) { return SameBothWays; }
+
+	FlightCrossing Crossing;
+
+	if (!AIFLIGHT_GetObjectCrossing(Object->Edict, Crossing)) { return SameBothWays; }
+
+	const Vector ObjectCentre = UTIL_GetCentreOfEntity(Object->Edict);
+
+	// Connections start and end on the floor, so raise them up a bit. Otherwise a point standing on top of a hatch could look like it's underneath
+	const auto IsPastObject = [&](const Vector& Location)
+	{
+		return vDotProduct((Location + Vector(0.0f, 0.0f, 18.0f)) - ObjectCentre, Crossing.Direction) > 0.0f;
+	};
+
+	// The first of each is for going in the crossing's direction, and the second is for coming back
+	EAINavMovementFlag Flags[2] = { EAINavMovementFlag::NAV_FLAG_NONE, EAINavMovementFlag::NAV_FLAG_NONE };
+	bool bFoundConnection[2] = { false, false };
+	Vector StartLocation[2] = { ZERO_VECTOR, ZERO_VECTOR };
+
+	for (auto it = Object->BlockedCrossings.begin(); it != Object->BlockedCrossings.end(); it++)
+	{
+		const bool bStartsPast = IsPastObject(it->FromLocation);
+
+		// This stays on one side of the object, so it tells us nothing about going through it
+		if (bStartsPast == IsPastObject(it->ToLocation)) { continue; }
+
+		const int Direction = (bStartsPast) ? 1 : 0;
+
+		Flags[Direction] = AIMAP_GetMostRestrictiveFlag(Flags[Direction], it->RequiredFlag);
+		bFoundConnection[Direction] = true;
+
+		// To come back the other way, you would start from where this one ends
+		StartLocation[1 - Direction] = it->ToLocation;
+	}
+
+	if (!bFoundConnection[0] && !bFoundConnection[1]) { return SameBothWays; }
+
+	// The connections might only go one way (e.g. a fall), but something which can fly could still try to go back. See how we'd open the door from there
+	if (Object->Type == EAIDynamicMapObjectType::MAPOBJECT_DOOR)
+	{
+		const NavAgentProfile* DefaultProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_DEFAULT);
+
+		for (int Direction = 0; Direction < 2; Direction++)
+		{
+			if (bFoundConnection[Direction]) { continue; }
+
+			Flags[Direction] = AIMAP_GetFlagNeededToActivateObject(DefaultProfile, Object, StartLocation[Direction]);
+		}
+	}
+
+	DynamicMapObjectFlightFlags Result;
+	Result.ForwardDirection = Crossing.Direction;
+	Result.ForwardFlag = Flags[0];
+	Result.BackwardFlag = Flags[1];
+	return Result;
+}
+
+// What does a bot need to be able to do to activate this object, if it can only fly there? Assumes that the object is currently blocking the flight graph,
+// so that any triggers on the other side of it don't count
+static EAINavMovementFlag AIMAP_GetFlagNeededToActivateByFlying(const DynamicMapObject* Object, const Vector& Location)
+{
+	const NavAgentProfile* FlyingProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK);
+
+	EAINavMovementFlag BestFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
+
+	for (auto it = Object->Triggers.begin(); it != Object->Triggers.end(); it++)
+	{
+		const DynamicMapObject* ThisTrigger = it->GetObjectRef();
+
+		if (!ThisTrigger || !ThisTrigger->IsValid() || !ThisTrigger->bIsActive) { continue; }
+
+		const bool bNeedsWelding = (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_WELD);
+
+		// We already know about a different one which can be welded, so this wouldn't change anything
+		if (bNeedsWelding && BestFlag == EAINavMovementFlag::NAV_FLAG_WELD) { continue; }
+
+		// Big triggers can be used from anywhere along them, otherwise go for the middle
+		const bool bIsLarge = (ThisTrigger->Edict->v.size.x > 64.0f || ThisTrigger->Edict->v.size.y > 64.0f);
+		const Vector TriggerLocation = (bIsLarge)
+			? UTIL_GetClosestPointOnEntityToLocation(Location, ThisTrigger->Edict)
+			: UTIL_GetCentreOfEntity(ThisTrigger->Edict);
+
+		// Buttons are usually set into a wall, so find the open space in front of it. We have to be able to get to that exact spot, as being
+		// close enough isn't good enough when the button could be right on the other side of the door
+		Vector UseLocation;
+
+		if (!AIFLIGHT_FindNearestOpenPoint(TriggerLocation, *FlyingProfile, 64.0f, UseLocation)) { continue; }
+		if (!AIFLIGHT_IsPointReachable(Location, UseLocation, *FlyingProfile)) { continue; }
+
+		// It doesn't get any better than this, so there's no need to check the rest
+		if (!bNeedsWelding) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+
+		BestFlag = EAINavMovementFlag::NAV_FLAG_WELD;
+	}
+
+	return BestFlag;
+}
+
+// Works out the flags for an object with no off-mesh connections going past it, as it could be somewhere that you can only reach by flying
+static DynamicMapObjectFlightFlags AIMAP_GetFlightFlagsFromTriggers(DynamicMapObject* Object)
+{
+	// Start with the best that any of the triggers can offer, ignoring where they are
+	EAINavMovementFlag BestFlag = EAINavMovementFlag::NAV_FLAG_DISABLED;
+	bool bOnlyTouchTriggers = true;
 
 	for (auto it = Object->Triggers.begin(); it != Object->Triggers.end(); it++)
 	{
@@ -1396,28 +1546,88 @@ EAINavMovementFlag AIMAP_GetFlightBlockingFlag(const DynamicMapObject* Object)
 
 		if (!ThisTrigger || !ThisTrigger->IsValid()) { continue; }
 
-		if (ThisTrigger->Type != EAIDynamicMapObjectType::TRIGGER_WELD) { return EAINavMovementFlag::NAV_FLAG_NONE; }
+		if (ThisTrigger->Type != EAIDynamicMapObjectType::TRIGGER_WELD)
+		{
+			BestFlag = EAINavMovementFlag::NAV_FLAG_NONE;
+		}
+		else if (BestFlag != EAINavMovementFlag::NAV_FLAG_NONE)
+		{
+			BestFlag = EAINavMovementFlag::NAV_FLAG_WELD;
+		}
 
-		bNeedsWelding = true;
+		bOnlyTouchTriggers = bOnlyTouchTriggers && (ThisTrigger->Type == EAIDynamicMapObjectType::TRIGGER_TOUCH);
 	}
 
-	return (bNeedsWelding) ? EAINavMovementFlag::NAV_FLAG_WELD : EAINavMovementFlag::NAV_FLAG_DISABLED;
+	const DynamicMapObjectFlightFlags SameBothWays = DynamicMapObjectFlightFlags(BestFlag);
+
+	// Nothing can open it, so it doesn't matter which side we're on
+	if (BestFlag == EAINavMovementFlag::NAV_FLAG_DISABLED) { return SameBothWays; }
+
+	// Doors which open when you touch them, or walk up to them, work the same from either side. Lifts have open space all around them, so there's no side to be on
+	if (Object->Type != EAIDynamicMapObjectType::MAPOBJECT_DOOR || Object->IsSelfActivated() || bOnlyTouchTriggers) { return SameBothWays; }
+
+	FlightCrossing Crossing;
+
+	if (!AIFLIGHT_GetObjectCrossing(Object->Edict, Crossing)) { return SameBothWays; }
+
+	// Shut the door completely while we check, so that we only find triggers which can be reached without going through it
+	const FlightBlockerHandle BlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, EAINavMovementFlag::NAV_FLAG_DISABLED);
+
+	if (!BlockingHandle.IsValid()) { return SameBothWays; }
+
+	Object->FlightObstacles.clear();
+	Object->FlightObstacles.push_back(BlockingHandle);
+
+	DynamicMapObjectFlightFlags Result;
+	Result.ForwardDirection = Crossing.Direction;
+	Result.ForwardFlag = AIMAP_GetFlagNeededToActivateByFlying(Object, Crossing.StartPoint);
+	Result.BackwardFlag = AIMAP_GetFlagNeededToActivateByFlying(Object, Crossing.EndPoint);
+
+	const bool bCanActivate = Result.ForwardFlag != EAINavMovementFlag::NAV_FLAG_DISABLED || Result.BackwardFlag != EAINavMovementFlag::NAV_FLAG_DISABLED;
+
+	// If we couldn't get to a trigger from either side, then it must be somewhere that you can't fly to. Someone else could still open it for us
+	return (bCanActivate) ? Result : SameBothWays;
+}
+
+DynamicMapObjectFlightFlags AIMAP_GetFlightBlockingFlags(DynamicMapObject* Object)
+{
+	const DynamicMapObjectFlightFlags NotBlocking = DynamicMapObjectFlightFlags(EAINavMovementFlag::NAV_FLAG_NONE);
+
+	// We only care about solid objects which are at rest. If something is moving then we wait and see where it ends up
+	if (!Object || !Object->IsValid() || !Object->BlocksMovement() || Object->State == EAIDynamicMapObjectState::OBJECTSTATE_MOVING) { return NotBlocking; }
+
+	// This is never going to move again
+	if (Object->Type == EAIDynamicMapObjectType::MAPOBJECT_STATIC) { return DynamicMapObjectFlightFlags(EAINavMovementFlag::NAV_FLAG_DISABLED); }
+
+	if (Object->Type == EAIDynamicMapObjectType::TRIGGER_WELD) { return DynamicMapObjectFlightFlags(EAINavMovementFlag::NAV_FLAG_WELD); }
+
+	// Anything else which doesn't move can simply be broken or pressed
+	if (!Object->IsRideablePlatformType()) { return NotBlocking; }
+
+	for (auto it = Object->StopPoints.begin(); it != Object->StopPoints.end(); it++)
+	{
+		// Off-mesh connections go past this object, so we already know how it can be activated from either side
+		if (!it->AffectedConnections.empty()) { return AIMAP_GetFlightFlagsFromConnections(Object); }
+	}
+
+	// The nav mesh knows nothing about this object. Go by what activates it instead
+	return AIMAP_GetFlightFlagsFromTriggers(Object);
 }
 
 void AIMAP_RefreshFlightObstacles(DynamicMapObject* Object)
 {
 	if (!Object) { return; }
 
-	const EAINavMovementFlag BlockingFlag = AIMAP_GetFlightBlockingFlag(Object);
+	const DynamicMapObjectFlightFlags BlockingFlags = AIMAP_GetFlightBlockingFlags(Object);
 
-	if (BlockingFlag == EAINavMovementFlag::NAV_FLAG_NONE)
+	if (BlockingFlags.ForwardFlag == EAINavMovementFlag::NAV_FLAG_NONE && BlockingFlags.BackwardFlag == EAINavMovementFlag::NAV_FLAG_NONE)
 	{
 		Object->ClearFlightObstacles();
 		return;
 	}
 
 	// If this object is already blocking the flight graph, then this updates the existing blocker rather than adding another
-	const FlightBlockerHandle NewBlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, BlockingFlag);
+	const FlightBlockerHandle NewBlockingHandle = AIFLIGHT_AddBlockingEdict(Object->Edict, BlockingFlags.ForwardDirection, BlockingFlags.ForwardFlag, BlockingFlags.BackwardFlag);
 
 	if (!NewBlockingHandle.IsValid()) { return; }
 
@@ -1522,15 +1732,15 @@ void AIMAP_OnDynamicMapObjectBecomeIdle(DynamicMapObject* Object)
 
 	switch (Object->Type)
 	{
-	case EAIDynamicMapObjectType::MAPOBJECT_STATIC:
-		AIMAP_OnStaticObjectBecomeIdle(Object);
-		break;
-	case EAIDynamicMapObjectType::TRIGGER_WELD:
-		AIMAP_OnWeldableObjectBecomeIdle(Object);
-		break;
-	default:
-		AIMAP_OnMovingObjectBecomeIdle(Object);
-		break;
+		case EAIDynamicMapObjectType::MAPOBJECT_STATIC:
+			AIMAP_OnStaticObjectBecomeIdle(Object);
+			break;
+		case EAIDynamicMapObjectType::TRIGGER_WELD:
+			AIMAP_OnWeldableObjectBecomeIdle(Object);
+			break;
+		default:
+			AIMAP_OnMovingObjectBecomeIdle(Object);
+			break;
 	}
 
 	AIMAP_RefreshFlightObstacles(Object);
@@ -2053,6 +2263,8 @@ const DynamicMapObject* AIMAP_GetObjectBlockingPathPoint(const Vector FromLocati
 
 Vector AIMAP_GetButtonFloorLocation(const NavAgentProfile* NavProfile, const Vector UserLocation, const edict_t* ButtonEdict)
 {
+	if (!NavProfile || !UTIL_IsEdictActive(ButtonEdict)) { return ZERO_VECTOR; }
+
 	if (UTIL_IsPointInSwimArea(UserLocation))
 	{
 		Vector NearestTriggerPoint = UTIL_GetClosestPointOnEntityToLocation(UserLocation, ButtonEdict);

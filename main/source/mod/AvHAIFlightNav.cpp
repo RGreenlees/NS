@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <queue>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -51,6 +52,8 @@
 // While playing:
 //  - Doors, weldables etc. don't rebuild anything. They set flags on the portals they cover (AIFLIGHT_AddBlockingEdict),
 //    and paths avoid any portal with flags the bot isn't allowed to use.
+//  - Portals have separate flags for each direction. If a door's button is only on one side, bots can go through from that side but
+//    not from the other, in the same way as a pair of one-way off-mesh connections in the nav mesh.
 //  - Paths are found with an A* search from cell to cell (FlightGraph::FindPath), then straightened out by skipping
 //    any points which aren't needed (FlightGraph::ShortcutPath).
 //  - Both steps try to stay clear of the floor. Portals know how high up they are, so the search avoids the low ones where
@@ -72,6 +75,8 @@ namespace
 {
 static constexpr int kBSPVersion = 30; // The only BSP version GoldSrc supports
 static constexpr size_t kBSPLumpCount = 15; // How many lumps are listed in the BSP header
+static constexpr double kMinCrossingAlignment = 0.9; // How closely a portal has to face along a door's direction to count as going through it. Anything else is the side of the door
+static constexpr double kSameDirectionAlignment = 0.95; // Portals on a door which are at least this closely lined up are treated as facing the same way
 
 // Where to find each lump (block of data) in the BSP header
 static constexpr size_t kEntityLump = 0;
@@ -1254,8 +1259,9 @@ struct FlightPortal
 	// How a bot has to move to use this portal, i.e. NAV_FLAG_FLY or NAV_FLAG_SWIM. Never changes
 	unsigned int MovementFlag = 0;
 
-	// Combined flags of everything currently blocking this portal (e.g. NAV_FLAG_WELD). Zero if nothing is
-	unsigned int ObstacleFlags = 0;
+	// Combined flags of everything currently blocking this portal (e.g. NAV_FLAG_WELD), or zero if nothing is. There is one for each direction:
+	// the first is for leaving Cells[0] and the second is for leaving Cells[1]
+	std::array<unsigned int, 2> ObstacleFlags{};
 
 	// Where paths will go through the opening. This is the middle, or higher up if that's too close to the floor
 	FlightPoint PathPoint{};
@@ -1314,12 +1320,19 @@ struct FlightPortalFilter
 	unsigned int ExcludeFlags = 0;
 
 	// Returns true if an agent with these flags can use the portal right now. Nobody can use a disabled portal.
-	bool Allows(const FlightPortal& Portal) const
+	// Side is which of the portal's cells they would be leaving, either 0 or 1.
+	bool Allows(const FlightPortal& Portal, int Side) const
 	{
-		const unsigned int RequiredFlags = Portal.MovementFlag | Portal.ObstacleFlags;
+		const unsigned int RequiredFlags = Portal.MovementFlag | Portal.ObstacleFlags.data()[Side];
 		return (RequiredFlags & IncludeFlags) == RequiredFlags
 			&& (RequiredFlags & ExcludeFlags) == 0
 			&& (RequiredFlags & static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_DISABLED)) == 0;
+	}
+
+	// Returns true if the agent can go through the portal in either direction.
+	bool AllowsBothWays(const FlightPortal& Portal) const
+	{
+		return Allows(Portal, 0) && Allows(Portal, 1);
 	}
 };
 
@@ -1675,6 +1688,10 @@ struct FlightGraph
 	// Goes up whenever a portal is blocked or unblocked, so that bots know to check their path again
 	uint32_t ObstacleRevision = 0;
 
+	// Portals which currently have different flags for each direction. There are only ever a few of these, on doors that need something
+	// different from each side
+	std::vector<int> OneWayPortals;
+
 	// Adds a portal to the graph, and to the list of exits for the cells on both sides of it.
 	void AddPortal(FlightPortal Portal)
 	{
@@ -1692,23 +1709,32 @@ struct FlightGraph
 		Cells[CellB].Exits.push_back(2 * Id + 1);
 	}
 
-	// Blocks or unblocks a portal. Use zero to unblock it.
-	void SetObstacleFlags(int PortalId, unsigned int Flags)
+	// Blocks or unblocks a portal. There is one set of flags for each direction (see FlightPortal::ObstacleFlags), and zero unblocks it.
+	void SetObstacleFlags(int PortalId, const std::array<unsigned int, 2>& Flags)
 	{
 		auto& Portal = Portals[PortalId];
-		if (Portal.ObstacleFlags != Flags)
-		{
-			const bool bAllowed = ComponentFilter.Allows(Portal);
-			Portal.ObstacleFlags = Flags;
-			ObstacleRevision++;
 
-			// Whether bots can get from one side to the other has changed, so what we know about these areas is out of date
-			if (bAllowed != ComponentFilter.Allows(Portal))
-			{
-				InvalidateConnection(Portal.Cells[0], Portal.Cells[1]);
-			}
+		if (Portal.ObstacleFlags == Flags) { return; }
+
+		const bool bWasAllowed = ComponentFilter.AllowsBothWays(Portal);
+		Portal.ObstacleFlags = Flags;
+		ObstacleRevision++;
+
+		// Keep the list of one-way portals up to date
+		OneWayPortals.erase(std::remove(OneWayPortals.begin(), OneWayPortals.end(), PortalId), OneWayPortals.end());
+
+		if (Flags[0] != Flags[1])
+		{
+			OneWayPortals.push_back(PortalId);
+		}
+
+		// Whether bots can go back and forth between the two sides has changed, so what we know about these areas is out of date
+		if (bWasAllowed != ComponentFilter.AllowsBothWays(Portal))
+		{
+			InvalidateConnection(Portal.Cells[0], Portal.Cells[1]);
 		}
 	}
+
 
 	// Connects two cells of the same hull which share part of a face. Opening is the part they share.
 	void AddOpeningPortal(int CellA, int CellB, FlightPolygon Opening, FlightPoint Normal)
@@ -1776,7 +1802,8 @@ struct FlightGraph
 
 private:
 	// Marks a group of cells which can all be reached from each other. Every cell in the group shares the same one, so checking
-	// if two cells are connected is just a case of checking if they have the same Component.
+	// if two cells are connected is usually just a case of checking if they have the same Component. Portals which can only be used in
+	// one direction don't join groups together, as you can't get back again. CanReachCell looks at those separately.
 	struct Component
 	{
 		// Set to false when a portal is blocked or unblocked, so that the group is worked out again when next needed
@@ -1823,15 +1850,9 @@ private:
 	// Returns the group that a cell belongs to, working it out if necessary.
 	const Component* GetComponent(int Cell, unsigned int Hulls) const;
 
-	// Returns true if it's possible to get from one cell to the other.
-	bool ShareComponent(int CellA, int CellB, unsigned int Hulls) const
-	{
-		if (CellA == CellB) { return true; }
+	// Returns true if it's possible to get from one cell to the other. This might not be true the other way round, due to one-way portals.
+	bool CanReachCell(int FromCell, int ToCell, unsigned int Hulls) const;
 
-		const auto* Label = GetComponent(CellA, Hulls);
-		const auto& Labels = Components[Hulls];
-		return CellB < int(Labels.size()) && Labels[CellB].get() == Label;
-	}
 
 	// Makes sure that a point is somewhere the bot can actually be, moving it if not. SnappedCell is the cell it was moved to,
 	// or -1 if it didn't have to move.
@@ -1848,12 +1869,15 @@ private:
 	FlightWaypoint MakeWaypoint(const FlightPoint& Position, int Cell, double FloorClearance) const;
 
 	// Finds a point directly above this one which is a comfortable distance from the floor. Returns false if there's no need or no room.
-	bool GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised) const;
+	// Set bDescending if the bot will be coming down from the raised point, rather than going up to it.
+	bool GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised, bool bDescending = false) const;
 
 	// Finds a point part of the way from one waypoint to another. Returns false if it can't be reached directly from Origin.
-	bool GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint) const;
+	// Set bDescending if the bot will be going from the new point to Origin, rather than the other way round.
+	bool GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint, bool bDescending = false) const;
 
-	// Returns true if there is nothing in the way of a straight line between two points in the same hull.
+	// Returns true if there is nothing in the way of a straight line between two points in the same hull. The order of the points matters, as
+	// some doors can only be passed in one direction.
 	bool CanFlyDirect(const FlightPoint& From, int FromCell, const FlightPoint& To, int ToCell, const FlightPortalFilter& Filter) const;
 
 	// Same as above, but also makes sure that the line doesn't pass closer to the floor than the waypoints themselves.
@@ -2378,7 +2402,7 @@ FlightWaypoint FlightGraph::MakeWaypoint(const FlightPoint& Position, int Cell, 
 	return Result;
 }
 
-bool FlightGraph::GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised) const
+bool FlightGraph::GetRaisedWaypoint(const FlightWaypoint& Waypoint, const FlightPortalFilter& Filter, FlightWaypoint& OutRaised, bool bDescending) const
 {
 	const FlightCell& ThisCell = Cells[Waypoint.Cell];
 
@@ -2400,13 +2424,17 @@ bool FlightGraph::GetRaisedWaypoint(const FlightWaypoint& Waypoint, const Flight
 	if (RaisedCell < 0 || Cells[RaisedCell].bWater) { return false; }
 
 	// We know nothing solid is in the way, but there could be a closed door
-	if (!CanFlyDirect(Waypoint.Position, Waypoint.Cell, RaisedPosition, RaisedCell, Filter)) { return false; }
+	const bool bClear = (bDescending)
+		? CanFlyDirect(RaisedPosition, RaisedCell, Waypoint.Position, Waypoint.Cell, Filter)
+		: CanFlyDirect(Waypoint.Position, Waypoint.Cell, RaisedPosition, RaisedCell, Filter);
+
+	if (!bClear) { return false; }
 
 	OutRaised = MakeWaypoint(RaisedPosition, RaisedCell, IdealClearance);
 	return true;
 }
 
-bool FlightGraph::GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint) const
+bool FlightGraph::GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWaypoint& From, const FlightWaypoint& To, const FlightPortalFilter& Filter, FlightWaypoint& OutWaypoint, bool bDescending) const
 {
 	const double Distance = AIFLIGHT_GetDistance(From.Position.data(), To.Position.data());
 
@@ -2417,7 +2445,13 @@ bool FlightGraph::GetRunUpWaypoint(const FlightWaypoint& Origin, const FlightWay
 	const FlightPoint Position = AIFLIGHT_AddScaled(From.Position, AIFLIGHT_AddScaled(To.Position, From.Position, -1), Fraction);
 	const int Cell = FindCell(Position, Cells[From.Cell].Hull);
 
-	if (Cell < 0 || !CanFlyDirect(Origin.Position, Origin.Cell, Position, Cell, Filter)) { return false; }
+	if (Cell < 0) { return false; }
+
+	const bool bClear = (bDescending)
+		? CanFlyDirect(Position, Cell, Origin.Position, Origin.Cell, Filter)
+		: CanFlyDirect(Origin.Position, Origin.Cell, Position, Cell, Filter);
+
+	if (!bClear) { return false; }
 
 	OutWaypoint = MakeWaypoint(Position, Cell);
 	return true;
@@ -2469,7 +2503,7 @@ bool FlightGraph::CanFlyDirect(const FlightPoint& From, int FromCell, const Flig
 			const int Neighbor = Portal.Cells.data()[1 - ExitIndex % 2];
 
 			// Don't change hulls part-way along, or go through anything that's blocked
-			if (CellData[Neighbor].Hull != Hull || !Filter.Allows(Portal)) { continue; }
+			if (CellData[Neighbor].Hull != Hull || !Filter.Allows(Portal, ExitIndex % 2)) { continue; }
 
 			FlightCellVisit& NeighborVisit = VisitData[Neighbor];
 
@@ -2576,7 +2610,7 @@ void FlightGraph::ShortcutPath(std::vector<FlightWaypoint>& Path, const FlightPo
 	FlightWaypoint RaisedStart;
 	FlightWaypoint RaisedEnd;
 
-	bool bRaiseEnd = GetRaisedWaypoint(End, Filter, RaisedEnd);
+	bool bRaiseEnd = GetRaisedWaypoint(End, Filter, RaisedEnd, true);
 
 	if (bRaiseEnd)
 	{
@@ -2687,7 +2721,7 @@ void FlightGraph::ShortcutPath(std::vector<FlightWaypoint>& Path, const FlightPo
 		const size_t NumWaypoints = NewPath.size();
 		FlightWaypoint RunUp;
 
-		if (GetRunUpWaypoint(End, NewPath[NumWaypoints - 1], NewPath[NumWaypoints - 2], Filter, RunUp))
+		if (GetRunUpWaypoint(End, NewPath[NumWaypoints - 1], NewPath[NumWaypoints - 2], Filter, RunUp, true))
 		{
 			NewPath[NumWaypoints - 1] = RunUp;
 		}
@@ -2773,8 +2807,8 @@ const FlightGraph::Component* FlightGraph::GetComponent(int Cell, unsigned int H
 			const auto& Portal = Portals[Exit / 2];
 			const int Next = Portal.Cells[1 - Exit % 2];
 
-			// Skip if the portal is blocked, it leads to a hull we aren't using, or that cell has already been labelled
-			if (!ComponentFilter.Allows(Portal) || !(AIFLIGHT_GetHullMask(Cells[Next].Hull) & Hulls)
+			// Skip if the portal is blocked in either direction, it leads to a hull we aren't using, or that cell has already been labelled
+			if (!ComponentFilter.AllowsBothWays(Portal) || !(AIFLIGHT_GetHullMask(Cells[Next].Hull) & Hulls)
 				|| (Labels[Next] && Labels[Next]->bValid))
 			{
 				continue;
@@ -2786,6 +2820,57 @@ const FlightGraph::Component* FlightGraph::GetComponent(int Cell, unsigned int H
 	}
 
 	return Label.get();
+}
+
+bool FlightGraph::CanReachCell(int FromCell, int ToCell, unsigned int Hulls) const
+{
+	if (FromCell == ToCell) { return true; }
+
+	const Component* StartGroup = GetComponent(FromCell, Hulls);
+	const auto& Labels = Components[Hulls];
+
+	if (ToCell < int(Labels.size()) && Labels[ToCell].get() == StartGroup) { return true; }
+
+	// They're in different groups, so the only way there is through something which can be passed in just one direction
+	if (OneWayPortals.empty()) { return false; }
+
+	const Component* EndGroup = GetComponent(ToCell, Hulls);
+	std::vector<const Component*> ReachedGroups{StartGroup};
+
+	const auto HasReached = [&](const Component* Group)
+	{
+		return std::find(ReachedGroups.begin(), ReachedGroups.end(), Group) != ReachedGroups.end();
+	};
+
+	// Go through every one-way portal that leads out of the groups we can get to, until there aren't any new ones to find
+	for (size_t i = 0; i < ReachedGroups.size(); i++)
+	{
+		for (const int PortalIndex : OneWayPortals)
+		{
+			const FlightPortal& Portal = Portals[PortalIndex];
+			const unsigned int RequiredHulls = AIFLIGHT_GetHullMask(Cells[Portal.Cells[0]].Hull) | AIFLIGHT_GetHullMask(Cells[Portal.Cells[1]].Hull);
+
+			// It's for a hull we aren't using
+			if ((RequiredHulls & Hulls) != RequiredHulls) { continue; }
+
+			for (int Side = 0; Side < 2; Side++)
+			{
+				if (!ComponentFilter.Allows(Portal, Side)) { continue; }
+				if (GetComponent(Portal.Cells[Side], Hulls) != ReachedGroups[i]) { continue; }
+
+				const Component* NextGroup = GetComponent(Portal.Cells[1 - Side], Hulls);
+
+				if (NextGroup == EndGroup) { return true; }
+
+				if (!HasReached(NextGroup))
+				{
+					ReachedGroups.push_back(NextGroup);
+				}
+			}
+		}
+	}
+
+	return false;
 }
 
 int FlightGraph::SnapEndpoint(FlightPoint& Point, int PreferredHull, unsigned int Hulls) const
@@ -2894,7 +2979,7 @@ bool FlightGraph::IsPointReachable(FlightPoint Start, FlightPoint End, int Prefe
 			FlightPoint Closest;
 			double Gap;
 			return AIFLIGHT_GetReachableGoalPoint(Cells[EndCell], End, ShortfallSquared, Closest, Gap)
-				&& ShareComponent(StartCell, EndCell, Hulls);
+				&& CanReachCell(StartCell, EndCell, Hulls);
 		});
 	});
 }
@@ -3134,7 +3219,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 		// There's no way to get here
 		if (std::none_of(StartCells.begin(), StartCells.end(), [&](int StartCell)
 		{
-			return ShareComponent(StartCell, CellIndex, Hulls);
+			return CanReachCell(StartCell, CellIndex, Hulls);
 		}))
 		{
 			return false;
@@ -3159,7 +3244,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	{
 		return std::none_of(Goals.begin(), Goals.end(), [&](const GoalCell& Goal)
 		{
-			return ShareComponent(StartCell, Goal.Index, Hulls);
+			return CanReachCell(StartCell, Goal.Index, Hulls);
 		});
 	});
 
@@ -3245,7 +3330,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 			const int PortalIndex = ExitIndex / 2;
 			const FlightPortal& Portal = PortalData[PortalIndex];
 
-			if (!Filter.Allows(Portal)) { continue; }
+			if (!Filter.Allows(Portal, ExitIndex % 2)) { continue; }
 
 			const int NextCell = Portal.Cells.data()[1 - ExitIndex % 2];
 
@@ -3439,11 +3524,38 @@ struct FlightBlocker
 	// Edicts are reused, so this tells us whether it's still the same entity
 	int SerialNumber = 0;
 
-	// The movement flags which bots need to get past this
-	unsigned int Flags = 0;
+	// The way through this, for example from the front of a door to the back. Zero if it needs the same flags whichever way you're going
+	FlightPoint ForwardDirection{};
+
+	// The movement flags which bots need to get past this when going in ForwardDirection, and when going the opposite way
+	unsigned int ForwardFlags = 0;
+	unsigned int BackwardFlags = 0;
 
 	// Portals which this is in the way of, in order from lowest to highest
 	std::vector<int> AffectedPortals;
+
+	// Cells which are completely inside this
+	std::set<int> CoveredCells;
+
+	// Returns the flags needed to go through a portal which this is in the way of. Side is which of the portal's cells is being left.
+	unsigned int GetPortalFlags(const FlightPortal& Portal, int Side) const
+	{
+		if (ForwardFlags == BackwardFlags) { return ForwardFlags; }
+
+		// Flags are checked on the way in and out, so there's no need to do it again while moving around inside the brush
+		if (CoveredCells.count(Portal.Cells[0]) && CoveredCells.count(Portal.Cells[1])) { return 0; }
+
+		// The normal points towards the first cell, so leaving that one means going against it
+		const double NormalAlignment = AIFLIGHT_DotProduct(Portal.Normal, ForwardDirection);
+		const double Alignment = (Side == 0) ? -NormalAlignment : NormalAlignment;
+
+		if (Alignment > kMinCrossingAlignment) { return ForwardFlags; }
+		if (Alignment < -kMinCrossingAlignment) { return BackwardFlags; }
+
+		// Going in or out through the side or a slanted edge, or changing hulls part-way through. We can't tell which way the bot will go from
+		// here, so only allow it if they could go either way. Otherwise this would be a way around the check.
+		return ForwardFlags | BackwardFlags;
+	}
 };
 
 // Everything needed to fly around the current map.
@@ -3513,6 +3625,23 @@ bool FlightNavigation::ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker
 
 		FlightBrushProbe Probe{Tree, Brush};
 
+		// Cells have lots of portals, so remember which ones we've already looked at
+		std::set<int> CheckedCells;
+
+		// Checks if a cell is completely inside the brush
+		const auto IsCovered = [&](const FlightCell& Cell)
+		{
+			for (int Axis = 0; Axis < 3; Axis++)
+			{
+				// Allow a small difference, as the size of the brush in the BSP isn't exact
+				if (Cell.Bounds.Mins[Axis] < Brush.Bounds.Mins[Axis] - 1.0) { return false; }
+				if (Cell.Bounds.Maxs[Axis] > Brush.Bounds.Maxs[Axis] + 1.0) { return false; }
+			}
+
+			// The graph is split around doors when it's built, so cells are never partly inside one. That means we only have to check the middle
+			return Probe.IntersectsSolid(Brush.Root, {Cell.Interior}, true);
+		};
+
 		// Check every portal near the brush
 		Graph.PortalIndex.VisitOverlaps(Brush.Bounds, AIFLIGHT_GetHullMask(Hull), [&](int Id)
 		{
@@ -3532,6 +3661,16 @@ bool FlightNavigation::ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker
 				: Probe.IntersectsSolid(Brush.Root, Portal.Opening, false))
 			{
 				Blocker.AffectedPortals.push_back(Id);
+
+				for (const int CellIndex : Portal.Cells)
+				{
+					if (Graph.Cells[CellIndex].Hull != Hull || !CheckedCells.insert(CellIndex).second) { continue; }
+
+					if (IsCovered(Graph.Cells[CellIndex]))
+					{
+						Blocker.CoveredCells.insert(CellIndex);
+					}
+				}
 			}
 
 			// Stop early if there was a problem with the BSP
@@ -3553,13 +3692,14 @@ void FlightNavigation::RefreshPortalFlags(const std::vector<int>& AffectedPortal
 	for (const int Id : AffectedPortals)
 	{
 		// More than one thing can be in the way of the same portal, so combine the flags of all of them
-		unsigned int Flags = 0;
+		std::array<unsigned int, 2> Flags{};
 		for (const auto& Entry : Blockers)
 		{
 			const auto& Blocker = Entry.second;
 			if (std::binary_search(Blocker.AffectedPortals.begin(), Blocker.AffectedPortals.end(), Id))
 			{
-				Flags |= Blocker.Flags;
+				Flags[0] |= Blocker.GetPortalFlags(Graph.Portals[Id], 0);
+				Flags[1] |= Blocker.GetPortalFlags(Graph.Portals[Id], 1);
 			}
 		}
 
@@ -3599,11 +3739,18 @@ void AIFLIGHT_UnloadNavMesh()
 
 FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity, EAINavMovementFlag Flags)
 {
+	return AIFLIGHT_AddBlockingEdict(Entity, Vector(0.0f, 0.0f, 0.0f), Flags, Flags);
+}
+
+FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity, const Vector& ForwardDirection, EAINavMovementFlag ForwardFlags, EAINavMovementFlag BackwardFlags)
+{
 	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return {}; }
 
 	// Find out which portals it's blocking
 	FlightBlocker Blocker{};
-	Blocker.Flags = static_cast<unsigned int>(Flags);
+	Blocker.ForwardDirection = AIFLIGHT_ToFlightPoint(ForwardDirection);
+	Blocker.ForwardFlags = static_cast<unsigned int>(ForwardFlags);
+	Blocker.BackwardFlags = static_cast<unsigned int>(BackwardFlags);
 	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker)) { return {}; }
 
 	auto& Blockers = ActiveFlightNav->Blockers;
@@ -3657,6 +3804,100 @@ bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove)
 	ActiveFlightNav->RefreshPortalFlags(Affected);
 	ObstacleToRemove.Invalidate();
 
+	return true;
+}
+
+bool AIFLIGHT_GetObjectCrossing(const edict_t* Entity, FlightCrossing& OutCrossing)
+{
+	OutCrossing = FlightCrossing();
+
+	if (!ActiveFlightNav || !UTIL_IsEdictActive(Entity)) { return false; }
+
+	// Not actually blocking anything, but this tells us which portals and cells it covers
+	FlightBlocker Blocker{};
+	if (!ActiveFlightNav->ReadBlocker(*Entity, Blocker)) { return false; }
+
+	const auto& Graph = ActiveFlightNav->Graph;
+
+	// One way of going through the brush, and how much open space there is on either side of it
+	struct CrossingOption
+	{
+		FlightPoint Direction;
+
+		// The first is the side you come out of when going in Direction, and the second is the side you come in from
+		double OpenArea[2] = {0, 0};
+		double LargestOpening[2] = {0, 0};
+		FlightPoint SidePoint[2] = {};
+
+		explicit CrossingOption(const FlightPoint& Direction)
+			: Direction(Direction)
+		{
+		}
+	};
+
+	std::vector<CrossingOption> Options;
+
+	// The portals on the outside of the brush are the parts which aren't up against a wall, so they show us which ways you can go through it
+	for (const int PortalIndex : Blocker.AffectedPortals)
+	{
+		const FlightPortal& Portal = Graph.Portals[PortalIndex];
+		const bool bFirstInside = Blocker.CoveredCells.count(Portal.Cells[0]) > 0;
+		const bool bSecondInside = Blocker.CoveredCells.count(Portal.Cells[1]) > 0;
+
+		if (Portal.Opening.empty() || bFirstInside == bSecondInside) { continue; }
+
+		// The normal points towards the first cell, so flip it if that's the one inside the brush
+		const FlightPoint Outwards = (bFirstInside)
+			? AIFLIGHT_GetReversed(Portal.Normal)
+			: Portal.Normal;
+
+		const FlightPoint AreaNormal = AIFLIGHT_GetPolygonAreaNormal(Portal.Opening);
+		const double Area = std::sqrt(AIFLIGHT_DotProduct(AreaNormal, AreaNormal)) * 0.5;
+
+		// See if we already have something on this side, or on the opposite one
+		auto Option = std::find_if(Options.begin(), Options.end(), [&](const CrossingOption& ThisOption)
+		{
+			return std::abs(AIFLIGHT_DotProduct(ThisOption.Direction, Outwards)) > kSameDirectionAlignment;
+		});
+
+		if (Option == Options.end())
+		{
+			Option = Options.insert(Options.end(), CrossingOption(Outwards));
+		}
+
+		const int Side = (AIFLIGHT_DotProduct(Option->Direction, Outwards) > 0) ? 0 : 1;
+		Option->OpenArea[Side] += Area;
+
+		// Use the largest opening for the point on each side. It has to be one for the smallest hull, so that there's space for anyone
+		if (Graph.Cells[Portal.Cells[0]].Hull == MAX_MAP_HULLS - 1 && Area > Option->LargestOpening[Side])
+		{
+			Option->LargestOpening[Side] = Area;
+			Option->SidePoint[Side] = AIFLIGHT_AddScaled(Portal.Center, Outwards, 1.0);
+		}
+	}
+
+	// To go through something you need space on both sides of it, so use whichever way has the most
+	const CrossingOption* BestOption = nullptr;
+	double BestArea = 0;
+
+	for (const CrossingOption& Option : Options)
+	{
+		if (Option.LargestOpening[0] <= 0 || Option.LargestOpening[1] <= 0) { continue; }
+
+		const double Area = std::min(Option.OpenArea[0], Option.OpenArea[1]);
+
+		if (Area > BestArea)
+		{
+			BestArea = Area;
+			BestOption = &Option;
+		}
+	}
+
+	if (!BestOption) { return false; }
+
+	OutCrossing.Direction = AIFLIGHT_ToVector(BestOption->Direction);
+	OutCrossing.EndPoint = AIFLIGHT_ToVector(BestOption->SidePoint[0]);
+	OutCrossing.StartPoint = AIFLIGHT_ToVector(BestOption->SidePoint[1]);
 	return true;
 }
 

@@ -30,6 +30,14 @@ struct FlightPathNode
 	int HullIndex = 3; // Which hull this section was checked with. Defaults to the head hull
 };
 
+// Describes how to go through a brush, such as a door, if it wasn't there.
+struct FlightCrossing
+{
+	Vector Direction = Vector(0.0f, 0.0f, 0.0f); // The way through. This can be from either side, as we have no idea which one is the front
+	Vector StartPoint = Vector(0.0f, 0.0f, 0.0f); // Open space next to the brush, on the side you would come from when going in Direction
+	Vector EndPoint = Vector(0.0f, 0.0f, 0.0f); // Open space next to the brush, on the side you would end up at
+};
+
 // Identifies a brush which has been registered as a blocker with AIFLIGHT_AddBlockingEdict.
 struct FlightBlockerHandle
 {
@@ -62,6 +70,14 @@ void AIFLIGHT_UnloadNavMesh();
 // Applies flags to intersecting portals of brushes excluded from the static graph. Returns an invalid handle on failure.
 // Updating the same live edict preserves its handle. Overlapping blockers combine their flags.
 FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity, EAINavMovementFlag Flags);
+
+// Same as above, but with separate flags for each direction. This is for doors which need something different to open them from each side.
+// ForwardFlags are needed to go through in ForwardDirection, and BackwardFlags to come back the other way. Use NAV_FLAG_NONE to leave one open.
+FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity, const Vector& ForwardDirection, EAINavMovementFlag ForwardFlags, EAINavMovementFlag BackwardFlags);
+
+// Works out which way you would go through a brush where it is right now, based on which sides of it have open space next to them.
+// Returns false if there's no way through, for example if one side is up against a wall.
+bool AIFLIGHT_GetObjectCrossing(const edict_t* Entity, FlightCrossing& OutCrossing);
 
 // Remove a registered blocker by handle, even after the edict is destroyed. Invalidates the handle on success.
 bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove);

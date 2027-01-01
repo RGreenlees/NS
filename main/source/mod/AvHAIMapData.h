@@ -66,6 +66,31 @@ struct DynamicMapObjectStop
 	std::vector<OffMeshConnectionHandle> AffectedConnections;
 };
 
+// An off-mesh connection which goes past an object, and what a bot needs to be able to do to get the object out of the way from that side
+struct DynamicMapObjectCrossing
+{
+	Vector FromLocation = ZERO_VECTOR;
+	Vector ToLocation = ZERO_VECTOR;
+	EAINavMovementFlag RequiredFlag = EAINavMovementFlag::NAV_FLAG_NONE;
+};
+
+// What the flight graph needs to know about an object which is in the way. The flags can be different depending on which way you're going through it
+struct DynamicMapObjectFlightFlags
+{
+	Vector ForwardDirection = ZERO_VECTOR; // The way through the object. Not needed if both flags are the same
+	EAINavMovementFlag ForwardFlag = EAINavMovementFlag::NAV_FLAG_NONE; // Needed to go through in ForwardDirection
+	EAINavMovementFlag BackwardFlag = EAINavMovementFlag::NAV_FLAG_NONE; // Needed to come back the other way
+
+	DynamicMapObjectFlightFlags() {}
+
+	// Uses the same flag for both directions
+	explicit DynamicMapObjectFlightFlags(EAINavMovementFlag Flag)
+		: ForwardFlag(Flag)
+		, BackwardFlag(Flag)
+	{
+	}
+};
+
 struct DynamicMapObject
 {
 	uint32_t ObjectId = 0;
@@ -75,7 +100,7 @@ struct DynamicMapObject
 	const char* ObjectName = nullptr;
 	EAIDynamicMapObjectType Type = EAIDynamicMapObjectType::MAPOBJECT_STATIC;
 	std::vector<NavTempObstacleHandle> TempObstacles; // Dynamic obstacle ref. Used to add/remove the obstacle as the door is opened/closed
-	EAINavMovementFlag FlightBlockingFlag = EAINavMovementFlag::NAV_FLAG_NONE; // The most restrictive flag needed by the off-mesh connections this object is blocking
+	std::vector<DynamicMapObjectCrossing> BlockedCrossings; // The off-mesh connections this object is blocking where it is now, and what's needed to use each one
 	std::vector<FlightBlockerHandle> FlightObstacles; // Flight obstacle ref. Used to add/remove obstacles from the flight graph if it is static or not
 	std::vector<struct DynamicMapObjectHandle> Triggers; // Reference to the trigger edicts (e.g. func_trigger, func_button etc.)
 	std::vector<DynamicMapObjectStop> StopPoints; // Where the object stops when triggered. Doors will always have two stop points (open and shut positions), trains could have many
@@ -89,6 +114,7 @@ struct DynamicMapObject
 	float LastActivatedTime = 0.0f;
 	bool bToggleActive = false; // Can this be toggled active/inactive?
 	bool bIsActive = true; // If false, means this trigger or object has a dependent multisource or env_global which have not been satisfied yet, therefore this object is inert.
+	bool bActiveStateChanged = false; // True if bIsActive changed during the latest update, so anything this triggers needs to check again how it can be activated
 	int NumTimesActivated = 0; // How many times this object has been triggered
 	DynamicMapObjectStop* CurrentStop = nullptr;
 	TOGGLE_STATE LastToggleState = TS_AT_TOP; // Used to track when a button or door has changed state
@@ -200,8 +226,9 @@ void AIMAP_OnMovingObjectBecomeIdle(DynamicMapObject* Object);
 
 // Works out how each off-mesh connection blocked by this object needs to be treated, based on how we can activate the object from that side
 void AIMAP_RefreshObjectConnections(DynamicMapObject* Object);
-// What does the flight graph need to know about this object where it is now? Returns NAV_FLAG_NONE if we can get past it, or activate it to get it out of the way
-EAINavMovementFlag AIMAP_GetFlightBlockingFlag(const DynamicMapObject* Object);
+// What does the flight graph need to know about this object where it is now? Uses NAV_FLAG_NONE for any direction where we can get past it, or activate it to
+// get it out of the way. This does the same job for flying as AIMAP_RefreshObjectConnections does for the nav mesh
+DynamicMapObjectFlightFlags AIMAP_GetFlightBlockingFlags(DynamicMapObject* Object);
 // Blocks or unblocks the flight graph around the object to match its current state
 void AIMAP_RefreshFlightObstacles(DynamicMapObject* Object);
 
@@ -226,6 +253,8 @@ void AIMAP_SetTrainStartPoints();
 void AIMAP_PopulateAllConnectionsAffectedByDynamicObjects();
 EAITriggerLinkType AIMAP_IsDynamicMapTriggerLinkedToObject(edict_t* TriggerObject, edict_t* TargetObject, vector<edict_t*> CheckedObjects);
 void AIMAP_PopulateConnectionsAffectedByDynamicObject(DynamicMapObjectHandle& ObjectHandle);
+
+// Returns the closest dynamic map object to the line between StartPoint and EndPoint, which is reachable by the bot's nav profile. Returns an invalid handle if there isn't one.
 DynamicMapObjectHandle AIMAP_GetClosestPlatformToPoints(const NavAgentProfile* NavProfile, const Vector StartPoint, const Vector EndPoint);
 
 // Would the object be in the way of this path node if it was at ObjectLocation? This can be its current position or one of its stop points
@@ -245,6 +274,7 @@ bool AIMAP_IsOffMeshConnectionAffectedByObject(const DynamicMapObjectHandle& Tes
 
 DynamicMapObjectHandle AIMAP_GetBestTriggerForObject(const NavAgentProfile* NavProfile, const DynamicMapObjectHandle ObjectToActivateHandle, const Vector& ActivateLocation);
 
+// Returns the floor location of a button or trigger, which is where the bot needs to stand to use it. This is not necessarily the same as the button's origin, which could be in mid-air
 Vector AIMAP_GetButtonFloorLocation(const NavAgentProfile* NavProfile, const Vector UserLocation, const edict_t* ButtonEdict);
 Vector AIMAP_GetNearestPlatformDisembarkPoint(const NavAgentProfile* NavProfile, const Vector& RiderPosition, const DynamicMapObjectHandle& LiftObjectHandle);
 OffMeshConnectionHandle AIMAP_GetOffMeshConnectionForPlatform(const NavAgentProfile* NavProfile, const DynamicMapObjectHandle& PlatformRefHandle);
