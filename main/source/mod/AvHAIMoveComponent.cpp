@@ -648,10 +648,14 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 {
 	if (!Path || !Path->IsValidPath()) { return false; }
 
-	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
-	const Vector BotLocation = OwningAIPlayer->GetLocation();
+	FlyTowards(Path->GetCurrentPathNode()->ToLocation);
 
-	const Vector FlyDirection = vGetNormalized(CurrentPathNode->ToLocation - BotLocation);
+	return true;
+}
+
+void AvHAIMoveComponent::FlyTowards(const Vector& Destination)
+{
+	const Vector FlyDirection = vGetNormalized(Destination - OwningAIPlayer->GetLocation());
 
 	// This just ensures we never stray off course, as when we're in the air this could result in us getting stuck in ways that are hard to escape
 	const float CurrentSpeed = OwningAIPlayer->GetVelocity().Length();
@@ -677,8 +681,6 @@ bool AvHAIMoveComponent::NewFlightMove(AvHAIPath* Path)
 
 	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(FlyDirection);
 	NextFrameMovementInput.RequiredLookLocation = OwningAIPlayer->GetLocation() + (FlyDirection * 1000.0f);
-
-	return true;
 }
 
 bool AvHAIMoveComponent::NewSwimMove(AvHAIPath* Path)
@@ -1203,6 +1205,36 @@ bool AvHAIMoveComponent::NewPhaseGateMove(AvHAIPath* Path)
 	return true;
 }
 
+bool AvHAIMoveComponent::NewTeleportMove(AvHAIPath* Path)
+{
+	if (!OwningAIPlayer || !Path || !Path->IsValidPath()) { return false; }
+
+	if (OwningAIPlayer->IsOnLadder())
+	{
+		OwningAIPlayer->Jump(false);
+	}
+
+	const AvHAIPathNode* CurrentPathNode = Path->GetCurrentPathNode();
+
+	if (!CurrentPathNode || !CurrentPathNode->IsValidMove()) { return false; }
+
+	// All we have to do is touch it, so keep going towards the entrance until we come out of the other side
+	if (NavProfile.bFlyingProfile)
+	{
+		FlyTowards(CurrentPathNode->FromLocation);
+		return true;
+	}
+
+	NextFrameMovementInput.DesiredMoveDirection = vGetNormalized2D(CurrentPathNode->FromLocation - OwningAIPlayer->GetLocation());
+
+	if (UTIL_IsPointInSwimArea(OwningAIPlayer->GetLocation()))
+	{
+		NextFrameMovementInput.RequiredLookLocation = CurrentPathNode->FromLocation;
+	}
+
+	return true;
+}
+
 bool AvHAIMoveComponent::NextSwimMove(AvHAIPath* Path)
 {
 	if (!Path || !Path->IsValidPath()) { return false; }
@@ -1374,6 +1406,9 @@ bool AvHAIMoveComponent::NextMove(AvHAIPath* Path)
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
 			bMadeMove = NewPhaseGateMove(Path);
+			break;
+		case EAINavMovementFlag::NAV_FLAG_TELEPORT:
+			bMadeMove = NewTeleportMove(Path);
 			break;
 		case EAINavMovementFlag::NAV_FLAG_LEAP:
 			bMadeMove = NewLeapMove(Path);

@@ -25,6 +25,9 @@ std::unordered_map<uint32_t, DynamicMapObject> DynamicMapObjects;
 // The safe list of dynamic map objects for external access
 std::vector<DynamicMapObjectHandle> DynamicMapObjectHandles;
 
+// Links in the flight graph for each teleporter in the map
+std::vector<FlightLinkHandle> TeleporterFlightLinks;
+
 uint32_t NextDynamicObjectIndex = 1;
 extern uint32_t CurrentNavMeshGeneration;
 
@@ -40,8 +43,54 @@ bool AIMAP_BuildMapData()
 	AIMAP_LinkDynamicMapObjectsToOffMeshConnections();
 	AIMAP_SetTrainStartPoints();
 	AIMAP_PopulateAllConnectionsAffectedByDynamicObjects();
+	AIMAP_AddTeleporterFlightLinks();
 
 	return true;
+}
+
+// Adds a flight link from a teleporter to wherever it goes
+static void AIMAP_AddTeleporterFlightLink(CBaseTrigger* Teleporter)
+{
+	const edict_t* TeleporterEdict = Teleporter->edict();
+
+	// Doesn't work on players
+	if (FBitSet(TeleporterEdict->v.spawnflags, SF_TRIGGER_NOCLIENTS)) { return; }
+
+	// Has to be unlocked first, so we can't rely on it
+	if (!FStringNull(Teleporter->m_sMaster)) { return; }
+
+	if (FStringNull(TeleporterEdict->v.target)) { return; }
+
+	// If there are several destinations then the teleporter always uses the first one, so do the same
+	const edict_t* DestinationEdict = FIND_ENTITY_BY_TARGETNAME(NULL, STRING(TeleporterEdict->v.target));
+
+	if (FNullEnt(DestinationEdict)) { return; }
+
+	FlightLinkHandle NewLinkHandle;
+
+	if (!AIFLIGHT_AddDynamicLink(UTIL_GetCentreOfEntity(TeleporterEdict), DestinationEdict->v.origin, EAINavMovementFlag::NAV_FLAG_TELEPORT, false, NewLinkHandle)) { return; }
+
+	TeleporterFlightLinks.push_back(NewLinkHandle);
+}
+
+// Lets flying bots use any teleporters in the map. The nav mesh isn't involved here, as it has its own off-mesh connections for these
+void AIMAP_AddTeleporterFlightLinks()
+{
+	AIMAP_ClearTeleporterFlightLinks();
+
+	FOR_ALL_ENTITIES("trigger_teleport", CBaseTrigger*)
+		AIMAP_AddTeleporterFlightLink(theEntity);
+	END_FOR_ALL_ENTITIES("trigger_teleport")
+}
+
+void AIMAP_ClearTeleporterFlightLinks()
+{
+	for (auto it = TeleporterFlightLinks.begin(); it != TeleporterFlightLinks.end(); it++)
+	{
+		AIFLIGHT_RemoveDynamicLink(*it);
+	}
+
+	TeleporterFlightLinks.clear();
 }
 
 bool AIMAP_PopulateDynamicMapObjects()
@@ -2961,6 +3010,8 @@ void AIMAP_RemoveAllTempObstaclesFromObject(DynamicMapObject* Object)
 
 void AIMAP_ClearCachedMapData()
 {
+	AIMAP_ClearTeleporterFlightLinks();
+
 	if (!AIMESH_IsNavMeshLoaded())
 	{
 		DynamicMapObjects.clear();

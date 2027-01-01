@@ -15,6 +15,7 @@
 
 #include "AvHAIConstants.h"
 #include "AvHAINavMesh.h"
+#include "AvHAIFlightNav.h"
 
 class AvHHive;
 class AvHFuncResource;
@@ -145,6 +146,13 @@ enum class EAIHiveTechStatus
 	HIVE_TECH_MOVEMENT = 3
 };
 
+// A flight link between this structure and another one, e.g. a pair of phase gates
+struct AvHAIStructureFlightLink
+{
+	FlightLinkHandle LinkHandle;
+	const edict_t* LinkedObject = nullptr; // The structure at the other end
+};
+
 // Data structure to hold information on any kind of buildable structure (hive, resource tower, chamber, marine building etc)
 struct AvHAIBuildableStructure
 {
@@ -159,6 +167,7 @@ struct AvHAIBuildableStructure
 	int LastSeen = 0; // Which refresh cycle was this last seen on? Used to determine if the building has been removed from play
 	std::vector<NavTempObstacleHandle> TempObstacles;
 	vector<OffMeshConnectionHandle> OffMeshConnections; // References to any off-mesh connections this structure is associated with
+	vector<AvHAIStructureFlightLink> FlightLinks; // The same, but for links in the flight graph. These are separate from the off-mesh connections
 	bool bReachabilityMarkedDirty = true; // If true, reachability flags will be recalculated for this structure
 	AvHTeamNumber Team = TEAM_IND;
 
@@ -195,6 +204,7 @@ struct AvHAIBuildableStructure
 
 	void ClearNavInformation();
 	void ClearOffMeshConnections();
+	void ClearFlightLinks();
 	void ClearTempObstacles();
 };
 typedef unordered_map<const AvHAIBuildableStructure*, EAIReachabilityFlags> AIStructureReachabilityMap;

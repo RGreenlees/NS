@@ -200,6 +200,10 @@ struct DynamicMapObjectHandle
 };
 
 bool AIMAP_BuildMapData();
+
+// Adds a link to the flight graph for each teleporter in the map, so that flying bots can use them
+void AIMAP_AddTeleporterFlightLinks();
+void AIMAP_ClearTeleporterFlightLinks();
 bool AIMAP_PopulateDynamicMapObjects();
 bool AIMAP_PopulateDynamicDoorObject(edict_t* DoorObject);
 bool AIMAP_PopulateDynamicTrainObject(edict_t* TrainObject);

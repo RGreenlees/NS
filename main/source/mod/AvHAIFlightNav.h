@@ -28,6 +28,13 @@ struct FlightPathNode
 	Vector ToLocation = g_vecZero; // Where this section ends
 	bool bCrouch = false; // Whether the bot has to crouch to fit through this section
 	int HullIndex = 3; // Which hull this section was checked with. Defaults to the head hull
+	EAINavMovementFlag LinkFlags = static_cast<EAINavMovementFlag>(0); // If this section uses a dynamic link (e.g. a teleporter), the flags it was added with. NAV_FLAG_NONE if it's just flying
+
+	// Returns true if this uses a dynamic link, rather than flying or swimming.
+	bool IsLink() const
+	{
+		return LinkFlags != static_cast<EAINavMovementFlag>(0);
+	}
 };
 
 // Describes how to go through a brush, such as a door, if it wasn't there.
@@ -51,6 +58,23 @@ struct FlightBlockerHandle
 	void Invalidate()
 	{
 		ObstacleId = 0;
+		Generation = 0;
+	}
+};
+
+// Identifies a link which has been added with AIFLIGHT_AddDynamicLink.
+struct FlightLinkHandle
+{
+	uint32_t LinkId = 0; // Which link this is. Zero means the handle isn't pointing to anything
+	uint32_t Generation = 0; // Which map this was created for, so that old handles stop working after a map change
+
+	// Returns true if the link still exists.
+	bool IsValid() const;
+
+	// Clears the handle. This doesn't remove the link, so use AIFLIGHT_RemoveDynamicLink for that.
+	void Invalidate()
+	{
+		LinkId = 0;
 		Generation = 0;
 	}
 };
@@ -82,7 +106,19 @@ bool AIFLIGHT_GetObjectCrossing(const edict_t* Entity, FlightCrossing& OutCrossi
 // Remove a registered blocker by handle, even after the edict is destroyed. Invalidates the handle on success.
 bool AIFLIGHT_RemoveBlockingEdict(FlightBlockerHandle& ObstacleToRemove);
 
-// Changes whenever something opens or seals off part of the graph, so existing paths know they may be out of date.
+// Adds a link between two places which bots can use without flying from one to the other, such as a teleporter or a pair of phase gates.
+// This is the flight version of AIMESH_AddOffMeshConnection, but the two are completely separate: adding one doesn't add the other.
+// Only bots with a profile which includes Flags can use it, and doors never affect it. Paths will always fly right up to the start of the link.
+// Returns false if there's no hull which fits close to both ends, in which case nothing is added.
+bool AIFLIGHT_AddDynamicLink(const Vector& StartLoc, const Vector& EndLoc, EAINavMovementFlag Flags, bool bBiDirectional, FlightLinkHandle& OutHandle);
+
+// Removes a link by handle. Any paths which were using it will be worked out again. Invalidates the handle.
+bool AIFLIGHT_RemoveDynamicLink(FlightLinkHandle& LinkToRemove);
+
+// Returns true if there is flight navigation for the current map.
+bool AIFLIGHT_IsLoaded();
+
+// Changes whenever a link is added or removed, or something opens or seals off part of the graph, so existing paths know they may be out of date.
 uint32_t AIFLIGHT_GetObstacleRevision();
 
 // Finds a path between two points, and puts it in OutPoints. Returns false if there isn't one.

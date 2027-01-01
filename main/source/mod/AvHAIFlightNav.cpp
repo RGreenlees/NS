@@ -32,6 +32,7 @@
 #include <string>
 #include <utility>
 #include "AvHAIHelper.h"
+#include "AvHAIPlayerUtil.h"
 
 // ---------------------------------------------------------------------------------------------------------------
 // How it works
@@ -54,6 +55,8 @@
 //    and paths avoid any portal with flags the bot isn't allowed to use.
 //  - Portals have separate flags for each direction. If a door's button is only on one side, bots can go through from that side but
 //    not from the other, in the same way as a pair of one-way off-mesh connections in the nav mesh.
+//  - Teleporters and phase gates are added as links (AIFLIGHT_AddDynamicLink), which go straight from a point in one cell to a point
+//    in another. They are separate from the nav mesh's off-mesh connections, and can be added and removed at any time.
 //  - Paths are found with an A* search from cell to cell (FlightGraph::FindPath), then straightened out by skipping
 //    any points which aren't needed (FlightGraph::ShortcutPath).
 //  - Both steps try to stay clear of the floor. Portals know how high up they are, so the search avoids the low ones where
@@ -107,6 +110,8 @@ static constexpr double kWallClearance = 16.0; // How far to stay from walls and
 static constexpr double kTightSpotDistance = 10.0; // Only add extra points to a path to go around things which are closer than this
 static constexpr double kMinWallAdjustment = 1.0; // Don't bother moving a point by less than this
 static constexpr int kMaxWidenAttempts = 3; // How many times to try moving a point, halving the distance each time
+static constexpr double kLinkCost = 64.0; // Using a link counts as flying this far, so that we don't teleport just to save a few units
+static constexpr double kMaxLinkSnapDistance = 72.0; // How far the ends of a link can be moved to somewhere that the bot fits
 static constexpr int kMaxWidenDepth = 3; // How many times a straight line can be split to go around corners which are too close
 
 // Prints the reason to the console. Always returns false, so callers can report the error and exit in one line.
@@ -1077,6 +1082,9 @@ struct FlightCell
 	int Hull;
 	bool bWater;
 
+	// True if there are any links which start in this cell, so the search knows to look for them
+	bool bHasLinks = false;
+
 	FlightCell(const ConvexVolume& Volume, int HullIndex, bool bWater)
 		: Bounds(AIFLIGHT_GetVolumeBounds(Volume))
 		, Hull(HullIndex)
@@ -1310,7 +1318,29 @@ struct FlightPortal
 	}
 };
 
-// Determines which portals can be used, based on the movement flags of the agent.
+// A way of getting from one place to another without flying between them, such as a teleporter. These only go in one direction, and only work for
+// one hull, so adding a two-way link creates several of these with the same ID.
+struct FlightLink
+{
+	// Which call to AIFLIGHT_AddDynamicLink this came from
+	uint32_t LinkId = 0;
+
+	// What a bot needs to be able to do to use it, e.g. NAV_FLAG_TELEPORT
+	unsigned int Flags = 0;
+	int Hull = 0;
+
+	// The cells at either end, and where the bot will be when it goes in and comes out
+	int FromCell = -1;
+	int ToCell = -1;
+	FlightPoint FromPoint{};
+	FlightPoint ToPoint{};
+
+	// The exact locations which were asked for. These can be somewhere that the bot doesn't quite fit, such as right on the floor
+	Vector FromLocation = Vector(0.0f, 0.0f, 0.0f);
+	Vector ToLocation = Vector(0.0f, 0.0f, 0.0f);
+};
+
+// Determines which portals and links can be used, based on the movement flags of the agent.
 struct FlightPortalFilter
 {
 	// The portal can only have flags which are in this list
@@ -1323,7 +1353,18 @@ struct FlightPortalFilter
 	// Side is which of the portal's cells they would be leaving, either 0 or 1.
 	bool Allows(const FlightPortal& Portal, int Side) const
 	{
-		const unsigned int RequiredFlags = Portal.MovementFlag | Portal.ObstacleFlags.data()[Side];
+		return AllowsFlags(Portal.MovementFlag | Portal.ObstacleFlags.data()[Side]);
+	}
+
+	// Returns true if an agent with these flags can use the link.
+	bool Allows(const FlightLink& Link) const
+	{
+		return AllowsFlags(Link.Flags);
+	}
+
+	// Returns true if the agent is able to do everything in this list of flags.
+	bool AllowsFlags(unsigned int RequiredFlags) const
+	{
 		return (RequiredFlags & IncludeFlags) == RequiredFlags
 			&& (RequiredFlags & ExcludeFlags) == 0
 			&& (RequiredFlags & static_cast<unsigned int>(EAINavMovementFlag::NAV_FLAG_DISABLED)) == 0;
@@ -1364,14 +1405,15 @@ struct FlightSearchNode
 	double FallbackCost = 0;
 	double TotalCost = 0;
 
-	// TotalCost plus the straight line distance to the end, which is the least that a path going through here could cost
+	// TotalCost plus the least that the rest of the path could cost from here. See FlightGraph::GetRemainingCost
 	double EstimatedCost = 0;
 
 	// Where we entered the cell
 	double Position[3] = {0, 0, 0};
 
-	// The portal we came in through, and the cell on the other side of it. Both are -1 if this is where the path starts
+	// The portal or link we came in through, and the cell on the other side of it. All of these are -1 if this is where the path starts
 	int EntryPortal = -1;
+	int EntryLink = -1;
 	int PreviousCell = -1;
 
 	// Where this is in the queue, or -1 if it isn't in there
@@ -1692,6 +1734,15 @@ struct FlightGraph
 	// different from each side
 	std::vector<int> OneWayPortals;
 
+	// Teleporters, phase gates etc. There are only ever a few of these
+	std::vector<FlightLink> Links;
+
+	// Adds a link for every hull which fits at both ends. Returns false if there aren't any. See AIFLIGHT_AddDynamicLink.
+	bool AddLink(uint32_t LinkId, const Vector& StartLocation, const Vector& EndLocation, unsigned int Flags, bool bBiDirectional);
+
+	// Removes everything which was added with this ID. Returns false if there wasn't anything.
+	bool RemoveLink(uint32_t LinkId);
+
 	// Adds a portal to the graph, and to the list of exits for the cells on both sides of it.
 	void AddPortal(FlightPortal Portal)
 	{
@@ -1803,7 +1854,7 @@ struct FlightGraph
 private:
 	// Marks a group of cells which can all be reached from each other. Every cell in the group shares the same one, so checking
 	// if two cells are connected is usually just a case of checking if they have the same Component. Portals which can only be used in
-	// one direction don't join groups together, as you can't get back again. CanReachCell looks at those separately.
+	// one direction don't join groups together, as you can't get back again. CanReachCell looks at those separately, along with any links.
 	struct Component
 	{
 		// Set to false when a portal is blocked or unblocked, so that the group is worked out again when next needed
@@ -1835,11 +1886,31 @@ private:
 		double Exit;
 	};
 
+	// The entrance to a link, and the shortest distance that the rest of the path could be after going in
+	struct FlightLinkEstimate
+	{
+		double Entrance[3] = {0, 0, 0};
+		double RemainingCost = 0;
+	};
+
 	// Working space for finding paths. Only kept here so that we don't have to allocate it each time
 	mutable FlightSearchQueue SearchQueue;
 	mutable std::vector<FlightCellVisit> CellVisits;
 	mutable std::vector<FlightCellSpan> PendingSpans;
 	mutable size_t CurrentQuery = 0;
+	mutable std::vector<FlightLinkEstimate> LinkEstimates;
+
+	// Finds where a bot will be when it's at one end of a link. Returns false if there's nowhere close enough for this hull.
+	bool GetLinkPoint(const Vector& Location, int Hull, FlightPoint& OutPoint, int& OutCell) const;
+
+	// Makes a note of which cells have links, so that we don't have to look for them in the rest.
+	void RefreshLinkedCells();
+
+	// Works out how much each link could shorten a path to End. Call this before using GetRemainingCost.
+	void EstimateLinkCosts(const FlightPoint& End, const FlightPortalFilter& Filter, unsigned int Hulls) const;
+
+	// Returns the least that it could possibly cost to get to End, which is either a straight line or a straight line to a link.
+	double GetRemainingCost(const double* Position, const double* End) const;
 
 	// Clears all groups if they were worked out for different movement flags.
 	void SetComponentFilter(const FlightPortalFilter& Filter) const;
@@ -1850,7 +1921,7 @@ private:
 	// Returns the group that a cell belongs to, working it out if necessary.
 	const Component* GetComponent(int Cell, unsigned int Hulls) const;
 
-	// Returns true if it's possible to get from one cell to the other. This might not be true the other way round, due to one-way portals.
+	// Returns true if it's possible to get from one cell to the other. This might not be true the other way round, due to one-way portals and links.
 	bool CanReachCell(int FromCell, int ToCell, unsigned int Hulls) const;
 
 
@@ -2831,8 +2902,8 @@ bool FlightGraph::CanReachCell(int FromCell, int ToCell, unsigned int Hulls) con
 
 	if (ToCell < int(Labels.size()) && Labels[ToCell].get() == StartGroup) { return true; }
 
-	// They're in different groups, so the only way there is through something which can be passed in just one direction
-	if (OneWayPortals.empty()) { return false; }
+	// They're in different groups, so the only way there is with a link, or through something which can be passed in just one direction
+	if (OneWayPortals.empty() && Links.empty()) { return false; }
 
 	const Component* EndGroup = GetComponent(ToCell, Hulls);
 	std::vector<const Component*> ReachedGroups{StartGroup};
@@ -2842,7 +2913,7 @@ bool FlightGraph::CanReachCell(int FromCell, int ToCell, unsigned int Hulls) con
 		return std::find(ReachedGroups.begin(), ReachedGroups.end(), Group) != ReachedGroups.end();
 	};
 
-	// Go through every one-way portal that leads out of the groups we can get to, until there aren't any new ones to find
+	// Go through every one-way portal and link that leads out of the groups we can get to, until there aren't any new ones to find
 	for (size_t i = 0; i < ReachedGroups.size(); i++)
 	{
 		for (const int PortalIndex : OneWayPortals)
@@ -2868,9 +2939,179 @@ bool FlightGraph::CanReachCell(int FromCell, int ToCell, unsigned int Hulls) con
 				}
 			}
 		}
+
+		for (const FlightLink& Link : Links)
+		{
+			if ((AIFLIGHT_GetHullMask(Link.Hull) & Hulls) == 0 || !ComponentFilter.Allows(Link)) { continue; }
+			if (GetComponent(Link.FromCell, Hulls) != ReachedGroups[i]) { continue; }
+
+			const Component* NextGroup = GetComponent(Link.ToCell, Hulls);
+
+			if (NextGroup == EndGroup) { return true; }
+
+			if (!HasReached(NextGroup))
+			{
+				ReachedGroups.push_back(NextGroup);
+			}
+		}
 	}
 
 	return false;
+}
+
+bool FlightGraph::GetLinkPoint(const Vector& Location, int Hull, FlightPoint& OutPoint, int& OutCell) const
+{
+	// Use the exact location if we can
+	OutPoint = AIFLIGHT_ToFlightPoint(Location);
+	OutCell = FindCell(OutPoint, Hull);
+
+	if (OutCell >= 0) { return true; }
+
+	// It's probably on the floor, so see if there's enough space to stand there
+	const Vector StandingLocation = Location + UTIL_GetHullOffsetFromFloor(static_cast<enum_hull>(Hull)) + Vector(0.0f, 0.0f, 1.0f);
+	OutPoint = AIFLIGHT_ToFlightPoint(StandingLocation);
+	OutCell = FindCell(OutPoint, Hull);
+
+	if (OutCell >= 0) { return true; }
+
+	// Otherwise it's too close to something, so use the nearest place that we'd fit
+	OutCell = SnapEndpoint(OutPoint, Hull, AIFLIGHT_GetHullMask(Hull));
+
+	if (OutCell < 0) { return false; }
+
+	return AIFLIGHT_DistanceSquared(OutPoint, AIFLIGHT_ToFlightPoint(StandingLocation)) <= kMaxLinkSnapDistance * kMaxLinkSnapDistance;
+}
+
+bool FlightGraph::AddLink(uint32_t LinkId, const Vector& StartLocation, const Vector& EndLocation, unsigned int Flags, bool bBiDirectional)
+{
+	bool bAdded = false;
+
+	for (int Hull = 1; Hull < MAX_MAP_HULLS; Hull++)
+	{
+		FlightLink NewLink;
+		NewLink.LinkId = LinkId;
+		NewLink.Flags = Flags;
+		NewLink.Hull = Hull;
+		NewLink.FromLocation = StartLocation;
+		NewLink.ToLocation = EndLocation;
+
+		if (!GetLinkPoint(StartLocation, Hull, NewLink.FromPoint, NewLink.FromCell)) { continue; }
+		if (!GetLinkPoint(EndLocation, Hull, NewLink.ToPoint, NewLink.ToCell)) { continue; }
+
+		// You can always fly straight between two points in the same cell, so there's no need for a link
+		if (NewLink.FromCell == NewLink.ToCell) { continue; }
+
+		Links.push_back(NewLink);
+		bAdded = true;
+
+		if (!bBiDirectional) { continue; }
+
+		std::swap(NewLink.FromPoint, NewLink.ToPoint);
+		std::swap(NewLink.FromCell, NewLink.ToCell);
+		std::swap(NewLink.FromLocation, NewLink.ToLocation);
+		Links.push_back(NewLink);
+	}
+
+	if (!bAdded) { return false; }
+
+	RefreshLinkedCells();
+
+	// Existing paths might be able to use this, so let them know that something has changed
+	ObstacleRevision++;
+	return true;
+}
+
+bool FlightGraph::RemoveLink(uint32_t LinkId)
+{
+	// Clear these first, as we won't know which cells the links were in after removing them
+	for (const FlightLink& Link : Links)
+	{
+		Cells[Link.FromCell].bHasLinks = false;
+	}
+
+	const size_t OldNumLinks = Links.size();
+
+	Links.erase(std::remove_if(Links.begin(), Links.end(), [&](const FlightLink& Link)
+	{
+		return Link.LinkId == LinkId;
+	}), Links.end());
+
+	RefreshLinkedCells();
+
+	if (Links.size() == OldNumLinks) { return false; }
+
+	// Any paths which use this need to find another way
+	ObstacleRevision++;
+	return true;
+}
+
+void FlightGraph::RefreshLinkedCells()
+{
+	for (const FlightLink& Link : Links)
+	{
+		Cells[Link.FromCell].bHasLinks = true;
+	}
+}
+
+// The path search looks at the most promising cells first, which normally means the ones closest to the end. That doesn't work with links, as the
+// quickest way could be to go in the opposite direction to reach a teleporter. To account for this, work out the shortest distance that would be
+// left after using each link. Just like the straight line distance, it ignores anything in the way.
+void FlightGraph::EstimateLinkCosts(const FlightPoint& End, const FlightPortalFilter& Filter, unsigned int Hulls) const
+{
+	LinkEstimates.clear();
+
+	if (Links.empty()) { return; }
+
+	std::vector<const FlightLink*> UsableLinks;
+
+	for (const FlightLink& Link : Links)
+	{
+		if ((AIFLIGHT_GetHullMask(Link.Hull) & Hulls) == 0 || !Filter.Allows(Link)) { continue; }
+
+		FlightLinkEstimate NewEstimate;
+		std::copy(Link.FromPoint.begin(), Link.FromPoint.end(), NewEstimate.Entrance);
+		NewEstimate.RemainingCost = kLinkCost + AIFLIGHT_GetDistance(Link.ToPoint.data(), End.data());
+
+		UsableLinks.push_back(&Link);
+		LinkEstimates.push_back(NewEstimate);
+	}
+
+	// Going through one link could lead to another, so keep going until there aren't any more improvements
+	bool bImproved = true;
+
+	while (bImproved)
+	{
+		bImproved = false;
+
+		for (size_t i = 0; i < UsableLinks.size(); i++)
+		{
+			const double NewCost = kLinkCost + GetRemainingCost(UsableLinks[i]->ToPoint.data(), End.data());
+
+			if (NewCost < LinkEstimates[i].RemainingCost)
+			{
+				LinkEstimates[i].RemainingCost = NewCost;
+				bImproved = true;
+			}
+		}
+	}
+}
+
+double FlightGraph::GetRemainingCost(const double* Position, const double* End) const
+{
+	double BestCost = AIFLIGHT_GetDistance(Position, End);
+
+	const FlightLinkEstimate* EstimateData = LinkEstimates.data();
+	const int NumEstimates = int(LinkEstimates.size());
+
+	for (int i = 0; i < NumEstimates; i++)
+	{
+		// This couldn't be any better, no matter how close the entrance is
+		if (EstimateData[i].RemainingCost >= BestCost) { continue; }
+
+		BestCost = std::min(BestCost, AIFLIGHT_GetDistance(Position, EstimateData[i].Entrance) + EstimateData[i].RemainingCost);
+	}
+
+	return BestCost;
 }
 
 int FlightGraph::SnapEndpoint(FlightPoint& Point, int PreferredHull, unsigned int Hulls) const
@@ -3258,6 +3499,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	const double* EndPosition = End.data();
 
 	SearchQueue.Reset(Cells.size());
+	EstimateLinkCosts(End, Filter, Hulls);
 
 	// Make a note of which cells are goals, so we can tell as soon as we reach one
 	for (int GoalIndex = 0; GoalIndex < int(Goals.size()); GoalIndex++)
@@ -3272,7 +3514,7 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 		std::copy(Start.begin(), Start.end(), StartNode.Position);
 		StartNode.FallbackCost = 0;
 		StartNode.TotalCost = 0;
-		StartNode.EstimatedCost = AIFLIGHT_GetDistance(StartNode.Position, EndPosition);
+		StartNode.EstimatedCost = GetRemainingCost(StartNode.Position, EndPosition);
 		SearchQueue.AddOrUpdate(StartCell);
 	}
 
@@ -3350,13 +3592,41 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 
 			NextNode.FallbackCost = FallbackCost;
 			NextNode.TotalCost = TotalCost;
-			NextNode.EstimatedCost = TotalCost + AIFLIGHT_GetDistance(NextPosition, EndPosition);
+			NextNode.EstimatedCost = TotalCost + GetRemainingCost(NextPosition, EndPosition);
 			NextNode.Position[0] = NextPosition[0];
 			NextNode.Position[1] = NextPosition[1];
 			NextNode.Position[2] = NextPosition[2];
 			NextNode.EntryPortal = PortalIndex;
+			NextNode.EntryLink = -1;
 			NextNode.PreviousCell = Cell;
 			SearchQueue.AddOrUpdate(NextCell);
+		}
+
+		if (!ThisCell.bHasLinks) { continue; }
+
+		// See if there's a teleporter or something similar that we can use from here
+		for (int LinkIndex = 0; LinkIndex < int(Links.size()); LinkIndex++)
+		{
+			const FlightLink& Link = Links[LinkIndex];
+
+			if (Link.FromCell != Cell || !Filter.Allows(Link)) { continue; }
+
+			const double Distance = AIFLIGHT_GetDistance(Node.Position, Link.FromPoint.data());
+			const double FallbackCost = Node.FallbackCost + (bUsingFallback ? Distance : 0.0);
+			const double TotalCost = Node.TotalCost + Distance + kLinkCost;
+
+			FlightSearchNode& NextNode = SearchQueue.GetNode(Link.ToCell);
+
+			if (FallbackCost > NextNode.FallbackCost || (FallbackCost == NextNode.FallbackCost && TotalCost >= NextNode.TotalCost)) { continue; }
+
+			NextNode.FallbackCost = FallbackCost;
+			NextNode.TotalCost = TotalCost;
+			NextNode.EstimatedCost = TotalCost + GetRemainingCost(Link.ToPoint.data(), EndPosition);
+			std::copy(Link.ToPoint.begin(), Link.ToPoint.end(), NextNode.Position);
+			NextNode.EntryPortal = -1;
+			NextNode.EntryLink = LinkIndex;
+			NextNode.PreviousCell = Cell;
+			SearchQueue.AddOrUpdate(Link.ToCell);
 		}
 	}
 
@@ -3408,7 +3678,30 @@ bool FlightGraph::FindPath(FlightPoint Start, FlightPoint End, int PreferredHull
 	{
 		const int CellBefore = PathCells[i - 1];
 		const int CellAfter = PathCells[i];
-		const FlightPortal& Portal = Portals[SearchQueue.GetNode(CellAfter).EntryPortal];
+		const FlightSearchNode& NodeAfter = SearchQueue.GetNode(CellAfter);
+
+		// We use a link here, so fly right up to it and then carry on from where it comes out
+		if (NodeAfter.EntryLink >= 0)
+		{
+			const FlightLink& Link = Links[NodeAfter.EntryLink];
+
+			CurrentRun.push_back(MakeWaypoint(Link.FromPoint, CellBefore));
+			AppendRun();
+
+			FlightPathNode LinkNode;
+			LinkNode.FromLocation = Link.FromLocation;
+			LinkNode.ToLocation = Link.ToLocation;
+			LinkNode.bCrouch = (Link.Hull == FallbackHull);
+			LinkNode.HullIndex = Link.Hull;
+			LinkNode.LinkFlags = static_cast<EAINavMovementFlag>(Link.Flags);
+			OutPoints.push_back(LinkNode);
+
+			CurrentFromPosition = AIFLIGHT_ToVector(Link.ToPoint);
+			CurrentRun.assign(1, MakeWaypoint(Link.ToPoint, CellAfter));
+			continue;
+		}
+
+		const FlightPortal& Portal = Portals[NodeAfter.EntryPortal];
 
 		// We change hulls here, so finish the current run and start a new one from the same place
 		if (Cells[CellBefore].Hull != Cells[CellAfter].Hull)
@@ -3572,6 +3865,9 @@ struct FlightNavigation
 	// The ID to give to the next new blocker. Zero is never used, as that means an invalid handle
 	uint32_t NextObstacleId = 1;
 
+	// The ID to give to the next new link. Zero is never used, for the same reason
+	uint32_t NextLinkId = 1;
+
 	// Finds which portals an entity is blocking, based on where it is right now. Returns false if it's not a valid brush entity.
 	bool ReadBlocker(const edict_t& Entity, FlightBlocker& Blocker);
 
@@ -3732,9 +4028,57 @@ bool FlightBlockerHandle::IsValid() const
 		&& ActiveFlightNav->Blockers.find(ObstacleId) != ActiveFlightNav->Blockers.end();
 }
 
+bool FlightLinkHandle::IsValid() const
+{
+	if (!ActiveFlightNav || LinkId == 0 || Generation != CurrentFlightNavGeneration) { return false; }
+
+	const auto& Links = ActiveFlightNav->Graph.Links;
+
+	return std::any_of(Links.begin(), Links.end(), [&](const FlightLink& Link)
+	{
+		return Link.LinkId == LinkId;
+	});
+}
+
 void AIFLIGHT_UnloadNavMesh()
 {
 	ActiveFlightNav.reset();
+}
+
+bool AIFLIGHT_IsLoaded()
+{
+	return ActiveFlightNav != nullptr;
+}
+
+bool AIFLIGHT_AddDynamicLink(const Vector& StartLoc, const Vector& EndLoc, EAINavMovementFlag Flags, bool bBiDirectional, FlightLinkHandle& OutHandle)
+{
+	OutHandle.Invalidate();
+
+	if (!ActiveFlightNav) { return false; }
+
+	// Nobody would ever be able to use this
+	if (Flags == EAINavMovementFlag::NAV_FLAG_NONE || EnumHasAnyFlags(Flags, EAINavMovementFlag::NAV_FLAG_DISABLED)) { return false; }
+
+	if (!AIFLIGHT_IsFinitePoint(AIFLIGHT_ToFlightPoint(StartLoc)) || !AIFLIGHT_IsFinitePoint(AIFLIGHT_ToFlightPoint(EndLoc))) { return false; }
+
+	const uint32_t NewLinkId = ActiveFlightNav->NextLinkId;
+
+	if (!ActiveFlightNav->Graph.AddLink(NewLinkId, StartLoc, EndLoc, static_cast<unsigned int>(Flags), bBiDirectional)) { return false; }
+
+	ActiveFlightNav->NextLinkId++;
+
+	OutHandle.LinkId = NewLinkId;
+	OutHandle.Generation = CurrentFlightNavGeneration;
+	return true;
+}
+
+bool AIFLIGHT_RemoveDynamicLink(FlightLinkHandle& LinkToRemove)
+{
+	const bool bRemoved = LinkToRemove.IsValid() && ActiveFlightNav->Graph.RemoveLink(LinkToRemove.LinkId);
+
+	LinkToRemove.Invalidate();
+
+	return bRemoved;
 }
 
 FlightBlockerHandle AIFLIGHT_AddBlockingEdict(const edict_t* Entity, EAINavMovementFlag Flags)

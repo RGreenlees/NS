@@ -46,6 +46,12 @@ static constexpr float kMaxFlightPathShortfall = 16.0f;
 
 static bool AINAV_AppendFlightPath(const NavAgentProfile& NavProfile, const Vector& FromLocation, const Vector& ToLocation, AvHAIPathList& OutPath);
 
+// Should we find our way around using only the flight graph? This is always true for anything which can fly, unless the flight graph failed to load
+static bool AINAV_ShouldUseFlightGraph(const NavAgentProfile* NavProfile)
+{
+	return NavProfile && NavProfile->bFlyingProfile && AIFLIGHT_IsLoaded();
+}
+
 // Finds the nearest place to ToLocation where we'd actually fit when flying. Returns false if we can't fly, or if there's nowhere close enough
 static bool AINAV_GetFlightDestination(const NavAgentProfile* NavProfile, const Vector& ToLocation, float MaxAcceptableDistance, Vector& OutLocation)
 {
@@ -202,21 +208,18 @@ static bool AINAV_IsPointReachableOnFoot(const NavAgentProfile* NavProfile, cons
 
 bool AINAV_IsPointReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, float MaxAcceptableDistance, Vector* ClosestPoint)
 {
+	if (!AINAV_ShouldUseFlightGraph(NavProfile)) { return AINAV_IsPointReachableOnFoot(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, ClosestPoint); }
+
+	// The nav mesh doesn't matter if we can fly. It could be missing, or cut off from the rest of the map (e.g. very narrow vents)
 	Vector FlightDestination = ZERO_VECTOR;
+	const bool bIsReachable = AINAV_IsPointReachableByFlying(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, FlightDestination);
 
-	// If we can fly there then the nav mesh doesn't matter. It could be missing, or cut off from the rest of the map (e.g. very narrow vents)
-	if (AINAV_IsPointReachableByFlying(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, FlightDestination))
+	if (ClosestPoint)
 	{
-		if (ClosestPoint)
-		{
-			*ClosestPoint = FlightDestination;
-		}
-
-		return true;
+		*ClosestPoint = (bIsReachable) ? FlightDestination : ZERO_VECTOR;
 	}
 
-	// Either we can't fly, or we'd have to go through a teleporter to get there. Only the nav mesh knows about those
-	return AINAV_IsPointReachableOnFoot(NavProfile, FromLocation, ToLocation, MaxAcceptableDistance, ClosestPoint);
+	return bIsReachable;
 }
 
 bool AINAV_IsPointDirectlyReachable(const NavAgentProfile* NavProfile, const Vector& FromLocation, const Vector& ToLocation, Vector MaxAcceptableExtents)
@@ -367,6 +370,12 @@ bool AINAV_FindFlightPathClosestToPoint(const NavAgentProfile* NavProfile, const
 		NewNode.MovementFlag = UTIL_IsPointInSwimArea(NewNode.ToLocation)
 			? EAINavMovementFlag::NAV_FLAG_SWIM
 			: EAINavMovementFlag::NAV_FLAG_FLY;
+
+		if (FlightNode.IsLink())
+		{
+			NewNode.MovementFlag = FlightNode.LinkFlags;
+			NewNode.MovementObject = AINAV_GetMovementObjectForPathNode(NavProfile, &NewNode);
+		}
 
 		ResultPath->FlightPathNodes.push_back(NewNode);
 	}
@@ -742,13 +751,13 @@ static bool AINAV_FindDirectFlightPath(const NavAgentProfile* NavProfile, const 
 
 bool AINAV_FindPathClosestToPoint(const NavAgentProfile* NavProfile, const Vector FromLocation, const Vector ToLocation, AvHAIPath* ResultPath, float MaxAcceptableDistance)
 {
-	if (!NavProfile || !NavProfile->bFlyingProfile) { return AINAV_FindGroundPathClosestToPoint(NavProfile, FromLocation, ToLocation, ResultPath, MaxAcceptableDistance); }
+	if (!AINAV_ShouldUseFlightGraph(NavProfile)) { return AINAV_FindGroundPathClosestToPoint(NavProfile, FromLocation, ToLocation, ResultPath, MaxAcceptableDistance); }
 
 	if (AINAV_FindDirectFlightPath(NavProfile, FromLocation, ToLocation, ResultPath, MaxAcceptableDistance)) { return true; }
 
-	// We can't fly the whole way, so see if the nav mesh knows a way using something that the flight graph doesn't have, such as a teleporter.
-	// GenerateFlightPath will still fly all the parts in between. We could be up in the air, so start from the ground below us.
-	return AINAV_FindGroundPathClosestToPoint(NavProfile, UTIL_FindFloor(FromLocation), ToLocation, ResultPath, MaxAcceptableDistance);
+	// Don't leave the old path behind, in case someone tries to follow it
+	ResultPath->Clear();
+	return false;
 }
 
 // Finds the highest valid aerial position above TargetPoint (up to MaxHeight)
@@ -1113,6 +1122,8 @@ bool AINAV_IsOffPathNode(const NavAgentProfile* NavProfile, const edict_t* AIPla
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
 		case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
 			return AINAV_IsOffPhaseGateNode(NavProfile, AIPlayer, PathNode);
+		case EAINavMovementFlag::NAV_FLAG_TELEPORT:
+			return AINAV_IsOffTeleportNode(NavProfile, AIPlayer, PathNode);
 		case EAINavMovementFlag::NAV_FLAG_FLY:
 		case EAINavMovementFlag::NAV_FLAG_SWIM:
 			return AINAV_IsOffFlyNode(NavProfile, AIPlayer, PathNode);
@@ -1354,6 +1365,17 @@ bool AINAV_IsOffPhaseGateNode(const NavAgentProfile* NavProfile, const edict_t* 
 	if (StartingPhaseGate->Team != (AvHTeamNumber)AIPlayer->v.team) { return true; }
 
 	return StartingPhaseGate->IsRecycling() || !StartingPhaseGate->IsCompleted();
+}
+
+bool AINAV_IsOffTeleportNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
+{
+	if (!NavProfile || !UTIL_IsEdictActive(AIPlayer) || !PathNode || !PathNode->IsValidMove()) { return true; }
+
+	// We should always be at one end of the teleporter or the other, and never anywhere in between
+	const float MaxDistance = 128.0f;
+
+	return vDist3DSq(AIPlayer->v.origin, PathNode->FromLocation) > sqrf(MaxDistance)
+		&& vDist3DSq(AIPlayer->v.origin, PathNode->ToLocation) > sqrf(MaxDistance);
 }
 
 bool AINAV_IsOffWallClimbNode(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* PathNode)
@@ -1733,6 +1755,14 @@ bool AINAV_IsPathPointComplete(const NavAgentProfile* NavProfile, const edict_t*
 
 	if (bHasNextPathNode)
 	{
+		// Teleporters work as soon as you touch them, so we could have gone through before reaching the exact point we were aiming for
+		if (NextPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_TELEPORT)
+			&& vDist3DSq(AIPlayer->v.origin, NextPathNode->ToLocation) < sqrf(64.0f)
+			&& AINAV_IsTeleportMoveComplete(NavProfile, AIPlayer, NextPathNode, nullptr))
+		{
+			return true;
+		}
+
 		if (NextPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1)
 			|| NextPathNode->HasMovementFlag(EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2))
 		{
@@ -1765,6 +1795,8 @@ bool AINAV_IsPathPointComplete(const NavAgentProfile* NavProfile, const edict_t*
 	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1:
 	case EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2:
 		return AINAV_IsPhaseGateMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
+	case EAINavMovementFlag::NAV_FLAG_TELEPORT:
+		return AINAV_IsTeleportMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
 	case EAINavMovementFlag::NAV_FLAG_FLY:
 	case EAINavMovementFlag::NAV_FLAG_SWIM:
 		return AINAV_IsFlyMoveComplete(NavProfile, AIPlayer, CurrentPathNode, NextPathNode);
@@ -1924,6 +1956,14 @@ bool AINAV_IsPhaseGateMoveComplete(const NavAgentProfile* NavProfile, const edic
 	if (!AIPlayer || !CurrentPathNode || !CurrentPathNode->IsValidMove()) { return true; }
 
 	return vPointOverlaps3D(CurrentPathNode->ToLocation, AIPlayer->v.absmin, AIPlayer->v.absmax) || vDist2DSq(AIPlayer->v.origin, CurrentPathNode->ToLocation) < sqrf(32.0f);
+}
+
+bool AINAV_IsTeleportMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode)
+{
+	if (!AIPlayer || !CurrentPathNode || !CurrentPathNode->IsValidMove()) { return true; }
+
+	// We start off at the entrance, so if we're closer to the exit then we must have gone through
+	return vDist3DSq(AIPlayer->v.origin, CurrentPathNode->ToLocation) < vDist3DSq(AIPlayer->v.origin, CurrentPathNode->FromLocation);
 }
 
 bool AINAV_IsFlyMoveComplete(const NavAgentProfile* NavProfile, const edict_t* AIPlayer, const AvHAIPathNode* CurrentPathNode, const AvHAIPathNode* NextPathNode)
@@ -2403,6 +2443,13 @@ static bool AINAV_AppendFlightPath(const NavAgentProfile& NavProfile, const Vect
 		NewNode.MovementFlag = (bIsSwimMove)
 			? EAINavMovementFlag::NAV_FLAG_SWIM
 			: EAINavMovementFlag::NAV_FLAG_FLY;
+
+		// This uses a teleporter or phase gate, so it's the same as using an off-mesh connection
+		if (FlightNode.IsLink())
+		{
+			NewNode.MovementFlag = FlightNode.LinkFlags;
+			NewNode.MovementObject = AINAV_GetMovementObjectForPathNode(&NavProfile, &NewNode);
+		}
 
 		OutPath.push_back(NewNode);
 	}

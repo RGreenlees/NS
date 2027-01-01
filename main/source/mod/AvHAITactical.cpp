@@ -879,13 +879,10 @@ void AITAC_CalculateAlienReachabilityFlags(const Vector& FromLocation, const Vec
 	// Finally, check for any lerk-only reachability given their unique ability to fly
 	if (const NavAgentProfile* LerkBaseProfile = GetBaseAgentProfile(EAINavProfileIndex::NAV_PROFILE_LERK))
 	{
-		if (AIMESH_IsPointOnNavmesh(LerkBaseProfile->MeshIndex, ToLocation))
+		if (AINAV_IsPointReachable(LerkBaseProfile, FromLocation, ToLocation, MaxAcceptableDistance))
 		{
-			if (AINAV_IsPointReachable(LerkBaseProfile, FromLocation, ToLocation, MaxAcceptableDistance))
-			{
-				OutReachabilityFlags = EAIReachabilityFlags::AI_REACHABILITY_LERK;
-				return;
-			}
+			OutReachabilityFlags = EAIReachabilityFlags::AI_REACHABILITY_LERK;
+			return;
 		}
 	}
 }
@@ -1237,7 +1234,7 @@ void AITAC_RefreshBuildableStructures()
 
 		if (!Structure)
 		{
-			it = TeamAStructureMap.erase(it);
+			it = TeamBStructureMap.erase(it);
 			bStructureTraceListModified = true;
 			continue;
 		}
@@ -1245,7 +1242,7 @@ void AITAC_RefreshBuildableStructures()
 		if (Structure->LastSeen < StructureRefreshFrame)
 		{
 			AITAC_OnStructureDestroyed(Structure);
-			it = TeamAStructureMap.erase(it);
+			it = TeamBStructureMap.erase(it);
 			bStructureTraceListModified = true;
 		}
 		else
@@ -1724,9 +1721,69 @@ void AITAC_OnStructureCompleted(AvHAIBuildableStructure* Structure)
 					Structure->OffMeshConnections.push_back(NewConnectionHandle);
 				}
 			}
+
+			// The flight graph is separate from the nav mesh, so it needs to be told as well
+			AvHAIStructureFlightLink NewFlightLink;
+			NewFlightLink.LinkedObject = OtherPG->Edict;
+
+			if (AIFLIGHT_AddDynamicLink(Structure->Location, OtherPG->Location, NewPGConnectionFlag, true, NewFlightLink.LinkHandle))
+			{
+				Structure->FlightLinks.push_back(NewFlightLink);
+			}
 		}
 
 		return;
+	}
+}
+
+// Removes everything which connects other phase gates to this one. Any connections that it created itself are stored on the gate, and cleared separately
+static void AITAC_DisconnectOtherPhaseGates(const AvHAIBuildableStructure* RemovedGate)
+{
+	StructureSearchFilter MatchingPG;
+	MatchingPG.DeployableTypes = EAIStructureType::STRUCTURE_MARINE_PHASEGATE;
+	MatchingPG.DeployableTeam = RemovedGate->Team;
+	MatchingPG.IncludeStatusFlags = EAIStructureStatus::STRUCTURE_STATUS_COMPLETED;
+	MatchingPG.ExcludeStatusFlags = (EAIStructureStatus::STRUCTURE_STATUS_PARTIAL | EAIStructureStatus::STRUCTURE_STATUS_RECYCLING);
+
+	AIBuildableStructureList_Mutable OtherPGs = AITAC_FindAllMatchingStructures_Mutable(RemovedGate->Location, &MatchingPG);
+
+	for (AvHAIBuildableStructure* OtherPG : OtherPGs)
+	{
+		if (!OtherPG || !OtherPG->IsValid()) { continue; }
+
+		for (auto ConnIt = OtherPG->OffMeshConnections.begin(); ConnIt != OtherPG->OffMeshConnections.end();)
+		{
+			OffMeshConnectionHandle& OtherConnectionHandle = *ConnIt;
+			const NavOffMeshConnection* OtherConnection = OtherConnectionHandle.GetConnectionRef();
+
+			// This no longer exists, so we don't need to hold on to it
+			if (!OtherConnection)
+			{
+				ConnIt = OtherPG->OffMeshConnections.erase(ConnIt);
+				continue;
+			}
+
+			if (OtherConnection->LinkedObject == RemovedGate->Edict)
+			{
+				AIMESH_RemoveOffMeshConnection(OtherConnectionHandle);
+				ConnIt = OtherPG->OffMeshConnections.erase(ConnIt);
+				continue;
+			}
+
+			ConnIt++;
+		}
+
+		for (auto LinkIt = OtherPG->FlightLinks.begin(); LinkIt != OtherPG->FlightLinks.end();)
+		{
+			if (LinkIt->LinkedObject == RemovedGate->Edict)
+			{
+				AIFLIGHT_RemoveDynamicLink(LinkIt->LinkHandle);
+				LinkIt = OtherPG->FlightLinks.erase(LinkIt);
+				continue;
+			}
+
+			LinkIt++;
+		}
 	}
 }
 
@@ -1737,92 +1794,22 @@ void AITAC_OnStructureBeginRecycling(AvHAIBuildableStructure* RecyclingStructure
 	if (RecyclingStructure->StructureType == EAIStructureType::STRUCTURE_MARINE_PHASEGATE)
 	{
 		RecyclingStructure->ClearOffMeshConnections();
+		RecyclingStructure->ClearFlightLinks();
 
-		StructureSearchFilter MatchingPG;
-		MatchingPG.DeployableTypes = EAIStructureType::STRUCTURE_MARINE_PHASEGATE;
-		MatchingPG.DeployableTeam = RecyclingStructure->Team;
-		MatchingPG.IncludeStatusFlags = EAIStructureStatus::STRUCTURE_STATUS_COMPLETED;
-		MatchingPG.ExcludeStatusFlags = (EAIStructureStatus::STRUCTURE_STATUS_PARTIAL | EAIStructureStatus::STRUCTURE_STATUS_RECYCLING);
-
-		AIBuildableStructureList_Mutable OtherPGs = AITAC_FindAllMatchingStructures_Mutable(RecyclingStructure->Location, &MatchingPG);
-
-		const EAINavMovementFlag NewPGConnectionFlag = (RecyclingStructure->Team == GetGameRules()->GetTeamANumber())
-			? EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1
-			: EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2;
-
-		for (AvHAIBuildableStructure* OtherPG : OtherPGs)
-		{
-			if (!OtherPG || !OtherPG->IsValid()) { continue; }
-
-			for (auto ConnIt = OtherPG->OffMeshConnections.begin(); ConnIt != OtherPG->OffMeshConnections.end();)
-			{
-				OffMeshConnectionHandle& OtherConnectionHandle = (*ConnIt);
-
-				if (!OtherConnectionHandle.IsValid()) { continue; }
-
-				NavOffMeshConnection* OtherConnection = OtherConnectionHandle.GetConnectionRef_Mutable();
-
-				if (!OtherConnection) { continue; }
-
-				if (OtherConnection->LinkedObject == RecyclingStructure->Edict)
-				{
-					AIMESH_RemoveOffMeshConnection(OtherConnectionHandle);
-					ConnIt = OtherPG->OffMeshConnections.erase(ConnIt);
-				}
-				else
-				{
-					ConnIt++;
-				}
-			}
-		}
+		AITAC_DisconnectOtherPhaseGates(RecyclingStructure);
 	}
 }
 
 void AITAC_OnStructureDestroyed(AvHAIBuildableStructure* DestroyedStructure)
 {
-	if (!DestroyedStructure || !DestroyedStructure->IsValid()) { return; }
+	// The entity has usually gone by now, so don't check if it's valid. We still need to clean up after it
+	if (!DestroyedStructure) { return; }
 
 	DestroyedStructure->ClearNavInformation();
 
 	if (DestroyedStructure->StructureType == EAIStructureType::STRUCTURE_MARINE_PHASEGATE)
 	{
-		StructureSearchFilter MatchingPG;
-		MatchingPG.DeployableTypes = EAIStructureType::STRUCTURE_MARINE_PHASEGATE;
-		MatchingPG.DeployableTeam = DestroyedStructure->Team;
-		MatchingPG.IncludeStatusFlags = EAIStructureStatus::STRUCTURE_STATUS_COMPLETED;
-		MatchingPG.ExcludeStatusFlags = (EAIStructureStatus::STRUCTURE_STATUS_PARTIAL | EAIStructureStatus::STRUCTURE_STATUS_RECYCLING);
-
-		AIBuildableStructureList_Mutable OtherPGs = AITAC_FindAllMatchingStructures_Mutable(DestroyedStructure->Location, &MatchingPG);
-
-		const EAINavMovementFlag NewPGConnectionFlag = (DestroyedStructure->Team == GetGameRules()->GetTeamANumber())
-			? EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM1
-			: EAINavMovementFlag::NAV_FLAG_PHASEGATE_TEAM2;
-
-		for (AvHAIBuildableStructure* OtherPG : OtherPGs)
-		{
-			if (!OtherPG || !OtherPG->IsValid()) { continue; }
-
-			for (auto ConnIt = OtherPG->OffMeshConnections.begin(); ConnIt != OtherPG->OffMeshConnections.end();)
-			{
-				OffMeshConnectionHandle& OtherConnectionHandle = *ConnIt;
-
-				if (!OtherConnectionHandle.IsValid()) { continue; }
-
-				NavOffMeshConnection* OtherConnection = OtherConnectionHandle.GetConnectionRef_Mutable();
-
-				if (!OtherConnection) { continue; }
-
-				if (OtherConnection->LinkedObject == DestroyedStructure->Edict)
-				{
-					AIMESH_RemoveOffMeshConnection(OtherConnectionHandle);
-					ConnIt = OtherPG->OffMeshConnections.erase(ConnIt);
-				}
-				else
-				{
-					ConnIt++;
-				}
-			}
-		}
+		AITAC_DisconnectOtherPhaseGates(DestroyedStructure);
 	}
 }
 
@@ -3117,6 +3104,17 @@ void AvHAIBuildableStructure::ClearNavInformation()
 {
 	ClearTempObstacles();
 	ClearOffMeshConnections();
+	ClearFlightLinks();
+}
+
+void AvHAIBuildableStructure::ClearFlightLinks()
+{
+	for (auto LinkIt = FlightLinks.begin(); LinkIt != FlightLinks.end(); LinkIt++)
+	{
+		AIFLIGHT_RemoveDynamicLink(LinkIt->LinkHandle);
+	}
+
+	FlightLinks.clear();
 }
 
 void AvHAIHive::Update()
